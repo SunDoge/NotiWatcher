@@ -106,6 +106,18 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
     "已保存转发配置"
   }
 
+  fun requestSave() {
+    val address = try {
+      config.validateDestination(endpoint.trim(), draft.secret, mode)
+    } catch (e: IllegalArgumentException) {
+      errorMessage = e.message ?: "转发配置无效"
+      return
+    }
+    val changesTarget = config.endpoint.isNotEmpty() && config.endpoint != address
+    val switchesExistingRules = switching && (config.scripts.isNotEmpty() || config.endpoint.isNotEmpty())
+    if (changesTarget || switchesExistingRules) confirmSave = true else save()
+  }
+
   val importer = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
     if (uri != null) perform { "已导入 ${watcher.import(uri)}，默认停用" }
   }
@@ -226,10 +238,10 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
           }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(enabled = !busy && changed && (!switching || endpoint.isNotBlank()), onClick = {
-            if ((switching && (config.scripts.isNotEmpty() || config.endpoint.isNotEmpty())) ||
-                (config.endpoint.isNotEmpty() && config.endpoint != endpoint.trim())) confirmSave = true else save()
-          }) { Text("保存配置") }
+          Button(
+            enabled = !busy && changed && (!switching || endpoint.isNotBlank()),
+            onClick = ::requestSave,
+          ) { Text("保存配置") }
           OutlinedButton(
             enabled = !busy && !changed && config.endpoint.isNotEmpty() && config.hasSecret,
             onClick = { confirmTest = true },

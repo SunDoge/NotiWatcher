@@ -4,7 +4,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -19,7 +19,7 @@ class NotificationScreenTest {
     compose.onNodeWithText("来源").performClick()
     compose.onNodeWithText("通知来源").assertExists()
     compose.onNodeWithText("转发").performClick()
-    compose.onNodeWithText("Worker HTTPS 地址").assertExists()
+    compose.onNodeWithText("转发目标").assertExists()
     compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     compose.onNodeWithText("最近通知").assertExists()
   }
@@ -39,9 +39,9 @@ class NotificationScreenTest {
   fun invalidAirpostAddressFailsBeforeAnyRequest() {
     compose.onNodeWithText("转发").performClick()
     compose.onNodeWithText("Airpost").performClick()
-    compose.onNodeWithText("Airpost HTTPS 地址").performTextInput("http://invalid.example")
+    compose.onNodeWithText("Airpost HTTPS 地址").performTextReplacement("http://invalid.example")
     compose.onNodeWithText("保存配置").performScrollTo().performClick()
-    compose.onNodeWithText("操作失败").assertExists()
+    compose.onNodeWithText("请输入有效的 HTTPS 地址").assertExists()
     compose.onNodeWithText("关闭").performClick()
   }
 

@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 
 internal fun endpointUri(value: String): URI {
-  val message = "请输入有效的 HTTPS Worker 地址"
+  val message = "请输入有效的 HTTPS 地址"
   val uri = runCatching { URI(value) }.getOrNull()
   require(uri != null && uri.scheme.equals("https", ignoreCase = true) && uri.host != null &&
     uri.userInfo == null && uri.fragment == null && (uri.port == -1 || uri.port in 1..65535)

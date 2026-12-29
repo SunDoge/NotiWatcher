@@ -25,6 +25,22 @@ internal data class ForwardConfig(
     get() = ForwardScripts.sha256(if (mode == ForwardMode.AIRPOST) "airpost|$endpoint" else endpoint)
 
   fun allows(packageName: String) = !restrictSources || packageName in sources
+
+  fun validateDestination(input: String, secret: String, target: ForwardMode, clearSecret: Boolean = false): String {
+    if (target == ForwardMode.WORKER) return if (input.isEmpty()) "" else endpointUri(input).toString()
+    if (input.isEmpty()) {
+      require(secret.isEmpty()) { "请填写 Airpost HTTPS 地址" }
+      return ""
+    }
+    val address = Airpost.endpoint(input)
+    if (!clearSecret) {
+      if (secret.isNotBlank()) Airpost.validateToken(secret.trim())
+      else require(mode == target && endpoint == address && hasSecret) {
+        "请为该 Airpost 地址和主题输入推送 Token"
+      }
+    }
+    return address
+  }
 }
 
 /** Accessed by the application's serialized I/O dispatcher. */
@@ -64,25 +80,16 @@ internal class ForwardPreferences(private val prefs: SharedPreferences) {
   ) {
     val old = read()
     val useAirpost = mode == ForwardMode.AIRPOST
-    val address = when {
-      endpoint.isEmpty() -> ""
-      useAirpost -> Airpost.endpoint(endpoint)
-      else -> endpointUri(endpoint).toString()
-    }
+    val address = old.validateDestination(endpoint, secret, mode, clearSecret)
     val editor = prefs.edit()
       .putString("endpoint", address)
       .putBoolean("airpost", useAirpost)
     if (useAirpost) {
-      require(address.isNotEmpty() || secret.isEmpty()) { "请填写 Airpost HTTPS 地址" }
       val hash = ForwardConfig(endpoint = address, mode = mode).destinationHash
       when {
         clearSecret || address.isEmpty() -> editor.remove(TOKEN)
         secret.isNotBlank() -> {
-          Airpost.validateToken(secret.trim())
           editor.putString(TOKEN, Base64.encodeToString(LocalCipher.encrypt(secret.trim(), hash), Base64.NO_WRAP))
-        }
-        else -> require(old.mode == mode && old.endpoint == address && old.hasSecret) {
-          "更换 Airpost 地址或主题时，请重新输入推送 Token"
         }
       }
     } else {
