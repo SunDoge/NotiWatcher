@@ -1,12 +1,10 @@
 package com.example.notiwatcher
 
 import android.Manifest
-import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,8 +43,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -62,11 +58,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class Screen(val label: String) {
-  Inbox("通知"), Sources("来源"), Scripts("转发")
+  Inbox("通知"), Sources("来源"), Scripts("转发"), Deliveries("记录")
 }
 
 @Composable
 internal fun NotificationScreen() {
+  val watcher = LocalContext.current.watcher
+  val issue by watcher.issue.collectAsStateWithLifecycle()
+  val draft = remember { ForwardDraft() }
   val recent by NotificationHistory.recent.collectAsStateWithLifecycle()
   var screen by rememberSaveable { mutableStateOf(Screen.Inbox) }
 
@@ -84,12 +83,17 @@ internal fun NotificationScreen() {
       }
     }
 
+    issue?.let {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = { watcher.issue.value = null }) { Text("关闭") }
+      }
+    }
     when (screen) {
       Screen.Inbox -> NotificationInbox(recent)
       Screen.Sources -> NotificationSources(recent.map { it.packageName }.distinct().sorted())
-      Screen.Scripts -> LazyColumn(contentPadding = PaddingValues(20.dp)) {
-        item { ForwardSettings(recent) }
-      }
+      Screen.Scripts -> ForwardSettings(recent, draft) { screen = Screen.Deliveries }
+      Screen.Deliveries -> DeliveryScreen()
     }
   }
 }
@@ -97,9 +101,17 @@ internal fun NotificationScreen() {
 @Composable
 private fun NotificationInbox(recent: List<ReceivedNotification>) {
   val context = LocalContext.current
+  val watcher = context.watcher
+  val config by watcher.config.collectAsStateWithLifecycle()
+  val scope = rememberCoroutineScope()
+  var clearing by remember { mutableStateOf(false) }
+  if (clearing) ConfirmAction(
+    "清空最近通知？", "将清空列表及本地保存的通知。转发任务和记录不受影响。", "清空通知", { clearing = false },
+  ) { watcher.clearHistory() }
   var authorized by remember { mutableStateOf(false) }
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
     authorized = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+    if (authorized) NotificationWatcherService.reconnect(context)
   }
   val connected by NotificationHistory.connected.collectAsStateWithLifecycle()
   var expectedText by rememberSaveable { mutableStateOf<String?>(null) }
@@ -168,6 +180,11 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
                   postTest()
                 }
               }) { Text("发送测试通知") }
+              if (!connected) {
+                TextButton(onClick = {
+                  feedback = if (NotificationWatcherService.reconnect(context)) "已请求重新连接。" else "请检查通知使用权。"
+                }) { Text("重新连接") }
+              }
             }
             TextButton(onClick = {
               context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -181,13 +198,29 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
       }
     }
     item {
+      SwitchSetting(
+        "本地保存最近通知",
+        if (config.saveHistory) "加密保存最近 $HISTORY_LIMIT 条，关闭后删除已保存的历史。"
+        else "仅在内存中保留通知。转发队列单独保存。",
+        config.saveHistory,
+      ) { enabled ->
+        scope.launch {
+          try {
+            watcher.setHistory(enabled)
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            watcher.report("无法更新本地历史", e)
+          }
+        }
+      }
       Row(
-        Modifier.fillMaxWidth().padding(top = 16.dp),
+        Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text("最近通知", style = MaterialTheme.typography.titleLarge)
-        if (recent.isNotEmpty()) TextButton(onClick = { context.watcher.clearHistory() }) { Text("清空") }
+        if (recent.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("清空") }
       }
       if (recent.isEmpty()) {
         Text("收到通知后会显示在这里。", modifier = Modifier.padding(top = 12.dp), color = colors.onSurfaceVariant)
@@ -204,41 +237,10 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
         if (entry.title.isNotBlank()) Text(entry.title, style = MaterialTheme.typography.titleMedium)
         if (entry.text.isNotBlank()) Text(entry.text, style = MaterialTheme.typography.bodyMedium)
         Text(
-          DateUtils.formatDateTime(context, entry.postedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME),
+          timeLabel(entry.postedAt),
           style = MaterialTheme.typography.labelSmall,
           color = colors.onSurfaceVariant,
         )
-      }
-    }
-  }
-}
-
-@Composable
-private fun NotificationSources(packageNames: List<String>) {
-  val clipboard = LocalClipboard.current
-  val scope = rememberCoroutineScope()
-  var copiedPackage by remember { mutableStateOf<String?>(null) }
-
-  LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-    item {
-      Text("通知来源", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
-      if (packageNames.isEmpty()) Text("收到通知后，来源应用的包名会显示在这里。")
-    }
-    items(packageNames, key = { it }) { packageName ->
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Text(packageName, modifier = Modifier.weight(1f), fontFamily = FontFamily.Monospace,
-          style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = {
-          scope.launch {
-            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("应用包名", packageName)))
-            copiedPackage = packageName
-          }
-        }) { Text(if (copiedPackage == packageName) "已复制" else "复制包名") }
       }
     }
   }

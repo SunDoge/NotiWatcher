@@ -2,13 +2,26 @@ package com.example.notiwatcher
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,100 +31,223 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dokar.quickjs.QuickJsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+// Keep edits across tab switches without putting the secret in saved instance state.
+internal class ForwardDraft {
+  var endpoint by mutableStateOf<String?>(null)
+  var secret by mutableStateOf("")
+}
+
 @Composable
-internal fun ForwardSettings(recent: List<ReceivedNotification>) {
-  val context = LocalContext.current
+internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardDraft, showLogs: () -> Unit) {
+  val watcher = LocalContext.current.watcher
   val scope = rememberCoroutineScope()
-  val watcher = context.watcher
   val config by watcher.config.collectAsStateWithLifecycle()
   val statuses by watcher.statuses.collectAsStateWithLifecycle()
-  val scripts = config.scripts
-  var endpoint by remember(config.endpoint) { mutableStateOf(config.endpoint) }
-  var secret by remember { mutableStateOf("") }
-  var message by remember { mutableStateOf("") }
+  val endpoint = draft.endpoint ?: config.endpoint
+  val changed = endpoint.trim() != config.endpoint || draft.secret.isNotEmpty()
+  var feedback by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
+  var confirmTest by remember { mutableStateOf(false) }
+  var confirmClear by remember { mutableStateOf(false) }
+  var confirmSave by remember { mutableStateOf(false) }
+  var removing by remember { mutableStateOf<ForwardScript?>(null) }
+  var choosing by remember { mutableStateOf<ForwardScript?>(null) }
+  var preview by remember { mutableStateOf<String?>(null) }
+  var errorMessage by remember { mutableStateOf<String?>(null) }
 
   fun perform(action: suspend () -> String) {
+    if (busy) return
     busy = true
     scope.launch {
       try {
-        message = action()
+        feedback = action()
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
-        message = error.message ?: "操作失败"
+        errorMessage = when (error) {
+          is QuickJsException -> "请检查脚本语法、运行时间及签名密钥。"
+          is IllegalArgumentException, is IllegalStateException -> error.message?.take(300)
+          else -> null
+        } ?: "操作失败 · ${error.javaClass.simpleName}"
       } finally {
         busy = false
       }
     }
   }
 
-  val import = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-    if (uri != null) perform {
-      val name = watcher.import(uri)
-      "已导入 $name，默认停用"
-    }
+  fun save() = perform {
+    watcher.configure(endpoint.trim(), draft.secret, clearSecret = false)
+    draft.endpoint = null
+    draft.secret = ""
+    "已保存转发配置"
   }
 
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text("转发脚本", style = MaterialTheme.typography.titleMedium)
-    OutlinedTextField(
-      value = endpoint,
-      onValueChange = { endpoint = it },
-      label = { Text("Worker HTTPS 地址") },
-      modifier = Modifier.fillMaxWidth(),
-      singleLine = true,
-    )
-    OutlinedTextField(
-      value = secret,
-      onValueChange = { secret = it },
-      label = { Text(if (config.hasSecret) "替换签名密钥" else "签名密钥") },
-      modifier = Modifier.fillMaxWidth(),
-      visualTransformation = PasswordVisualTransformation(),
-      singleLine = true,
-    )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Button(enabled = !busy, onClick = {
-        perform {
-          watcher.configure(endpoint.trim(), secret, false)
-          secret = ""
-          "已保存转发配置"
-        }
-      }) { Text("保存配置") }
-      TextButton(enabled = !busy, onClick = { import.launch("*/*") }) { Text("导入 JS") }
+  val importer = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    if (uri != null) perform { "已导入 ${watcher.import(uri)}，默认停用" }
+  }
+
+  if (confirmSave) ConfirmAction(
+    "更改转发地址？", "旧地址的待发送任务将取消。已发出的请求无法撤回。",
+    "保存更改", { confirmSave = false }, ::save,
+  )
+  if (confirmClear) ConfirmAction(
+    "清除签名密钥？", "依赖签名的脚本将无法发送，直到你重新配置密钥。",
+    "清除密钥", { confirmClear = false },
+  ) {
+    perform {
+      watcher.configure(config.endpoint, "", clearSecret = true)
+      draft.secret = ""
+      "已清除签名密钥"
     }
-    if (message.isNotEmpty()) Text(message)
-    for (script in scripts) {
-      HorizontalDivider()
-      Text(script.name, style = MaterialTheme.typography.titleSmall)
-      Text(if (script.enabled) "已启用" else "已停用")
-      statuses[script.id]?.let { Text(it.detail) }
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(enabled = !busy, onClick = {
-          perform {
-            watcher.setEnabled(script.id, !script.enabled)
-            if (script.enabled) "已停用 ${script.name}" else "已启用 ${script.name}"
-          }
-        }) { Text(if (script.enabled) "停用" else "启用") }
-        TextButton(enabled = !busy && recent.isNotEmpty(), onClick = {
-          val sample = recent.first()
-          perform { watcher.preview(script, sample).take(4000) }
-        }) { Text("试跑最近通知") }
-        TextButton(enabled = !busy, onClick = {
-          perform {
-            watcher.remove(script.id)
-            "已移除 ${script.name}"
-          }
-        }) { Text("移除") }
+  }
+  if (confirmTest) ConfirmAction(
+    "发送连接测试？",
+    "向 ${endpointUri(config.endpoint).host} 发送一条带签名的模拟消息，不包含真实通知。结果会显示在「记录」中。",
+    "发送测试", { confirmTest = false },
+  ) {
+    perform {
+      watcher.testConnection(config.endpoint)
+      showLogs()
+      ""
+    }
+  }
+  removing?.let { script ->
+    ConfirmAction(
+      "移除脚本？", "「${script.name}」及其待发送任务将被移除。已结束的记录会保留。",
+      "移除", { removing = null },
+    ) { perform { watcher.remove(script.id); "已移除 ${script.name}" } }
+  }
+  choosing?.let { script ->
+    SamplePicker(recent, { choosing = null }) { sample ->
+      choosing = null
+      perform {
+        preview = watcher.preview(script, sample)
+        ""
       }
     }
   }
+  (preview ?: errorMessage)?.let { message ->
+    val dismiss = { preview = null; errorMessage = null }
+    AlertDialog(
+      onDismissRequest = dismiss,
+      title = { Text(if (preview != null) "试跑结果 · 未发送" else "操作失败") },
+      text = {
+        SelectionContainer { Text(message, Modifier.verticalScroll(rememberScrollState())) }
+      },
+      confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } },
+    )
+  }
+
+  LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("转发目标", style = MaterialTheme.typography.titleLarge)
+        OutlinedTextField(
+          value = endpoint, onValueChange = { draft.endpoint = it; feedback = "" },
+          label = { Text("Worker HTTPS 地址") }, modifier = Modifier.fillMaxWidth(),
+          singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        OutlinedTextField(
+          value = draft.secret, onValueChange = { draft.secret = it; feedback = "" },
+          label = { Text(if (config.hasSecret) "替换签名密钥" else "签名密钥") },
+          modifier = Modifier.fillMaxWidth(), enabled = !busy,
+          visualTransformation = PasswordVisualTransformation(), singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        )
+        if (config.hasSecret) {
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Hint("密钥已加密保存，留空则不更改。", Modifier.weight(1f))
+            TextButton(enabled = !busy && !changed, onClick = { confirmClear = true }) { Text("清除密钥") }
+          }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(enabled = !busy && changed, onClick = {
+            if (config.endpoint.isNotEmpty() && config.endpoint != endpoint.trim()) confirmSave = true else save()
+          }) { Text("保存配置") }
+          OutlinedButton(
+            enabled = !busy && !changed && config.endpoint.isNotEmpty() && config.hasSecret,
+            onClick = { confirmTest = true },
+          ) { Text("测试连接") }
+        }
+        if (feedback.isNotEmpty()) {
+          Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
+        }
+        when {
+          changed -> Hint("保存后生效。清空地址并保存可停止转发。")
+          config.endpoint.isEmpty() || !config.hasSecret -> Hint("保存地址和签名密钥后可以测试连接。")
+          config.restrictSources && config.sources.isEmpty() -> Hint("尚未选择允许转发的应用，请前往「来源」设置。")
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("转发脚本", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+          TextButton(enabled = !busy, onClick = { importer.launch("*/*") }) { Text("导入 JS") }
+        }
+        Hint("只导入可信脚本。启用后，允许来源的通知会交给脚本处理，未命中规则时不会发送。")
+        if (config.scripts.isEmpty()) Text("尚未导入脚本，自动转发未开启。")
+      }
+    }
+    items(config.scripts, key = { it.id }) { script ->
+      val last = statuses[script.id]
+      SwitchSetting(
+        script.name,
+        last?.let { "${it.state.label} · ${it.detail}" } ?: if (script.enabled) "已启用" else "已停用",
+        script.enabled, !busy,
+      ) { enabled ->
+        perform {
+          watcher.setEnabled(script.id, enabled)
+          if (enabled) "已启用 ${script.name}" else "已停用 ${script.name}，已取消待发送任务"
+        }
+      }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(enabled = !busy && recent.isNotEmpty(), onClick = { choosing = script }) { Text("选择通知试跑") }
+        TextButton(enabled = !busy, onClick = { removing = script }) { Text("移除") }
+      }
+      HorizontalDivider()
+    }
+  }
+}
+
+@Composable
+private fun SamplePicker(
+  recent: List<ReceivedNotification>,
+  dismiss: () -> Unit,
+  select: (ReceivedNotification) -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = dismiss,
+    title = { Text("选择通知试跑") },
+    text = {
+      Column {
+        Hint("仅在本机预览，不发送网络请求。")
+        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+          items(recent, key = { it.key }) { sample ->
+            Column(Modifier.fillMaxWidth().clickable { select(sample) }.padding(vertical = 14.dp)) {
+              Hint("${sample.packageName} · ${timeLabel(sample.postedAt)}")
+              Text(
+                listOf(sample.title, sample.text).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { "无正文" },
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+              )
+            }
+            HorizontalDivider()
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = dismiss) { Text("取消") } },
+  )
 }
