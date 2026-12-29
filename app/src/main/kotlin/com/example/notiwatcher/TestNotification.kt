@@ -26,7 +26,7 @@ internal object TestNotification {
 
     val text = "本地测试 · ${DateFormat.getTimeInstance().format(Date())}"
     val notification = NotificationCompat.Builder(context, CHANNEL)
-      .setSmallIcon(android.R.drawable.ic_dialog_info)
+      .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle("NotiWatcher 测试通知")
       .setContentText(text)
       .setOnlyAlertOnce(true)

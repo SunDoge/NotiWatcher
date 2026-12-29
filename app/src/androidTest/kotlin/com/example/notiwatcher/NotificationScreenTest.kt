@@ -1,10 +1,16 @@
 package com.example.notiwatcher
 
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -12,6 +18,18 @@ import org.junit.Test
 
 class NotificationScreenTest {
   @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+  @Test
+  fun allFourDestinationsHaveLargeTargetsAtTheBottom() {
+    val window = compose.onRoot().getUnclippedBoundsInRoot()
+    for (label in listOf("通知", "来源", "转发", "记录")) {
+      val tab = compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
+      val bounds = tab.getUnclippedBoundsInRoot()
+      assertTrue(bounds.top > (window.top + window.bottom) / 2)
+      assertTrue(bounds.right - bounds.left >= 48.dp && bounds.bottom - bounds.top >= 48.dp)
+      tab.performClick().assertIsSelected()
+    }
+  }
 
   @Test
   fun navigateToSourcesAndForwardingThenBack() {

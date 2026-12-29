@@ -8,28 +8,37 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,10 +49,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -57,10 +73,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Screen(val label: String) {
-  Inbox("通知"), Sources("来源"), Scripts("转发"), Deliveries("记录")
+private enum class Screen(val label: String, @get:DrawableRes val icon: Int) {
+  Inbox("通知", R.drawable.ic_notification),
+  Sources("来源", R.drawable.ic_sources),
+  Scripts("转发", R.drawable.ic_forward),
+  Deliveries("记录", R.drawable.ic_history),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NotificationScreen() {
   val watcher = LocalContext.current.watcher
@@ -68,33 +88,66 @@ internal fun NotificationScreen() {
   val draft = remember { ForwardDraft() }
   val recent by NotificationHistory.recent.collectAsStateWithLifecycle()
   var screen by rememberSaveable { mutableStateOf(Screen.Inbox) }
+  val pages = rememberSaveableStateHolder()
 
   BackHandler(enabled = screen != Screen.Inbox) { screen = Screen.Inbox }
-  Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-    Text(
-      "NotiWatcher",
-      style = MaterialTheme.typography.headlineMedium,
-      fontWeight = FontWeight.SemiBold,
-      modifier = Modifier.padding(start = 22.dp, top = 18.dp, bottom = 12.dp),
-    )
-    SecondaryTabRow(selectedTabIndex = screen.ordinal) {
-      Screen.entries.forEach { tab ->
-        Tab(selected = screen == tab, onClick = { screen = tab }, text = { Text(tab.label) })
+  val compact = LocalWindowInfo.current.containerSize.height < with(LocalDensity.current) { 480.dp.roundToPx() }
+  Scaffold(
+    modifier = if (compact) Modifier else Modifier.imePadding(),
+    containerColor = MaterialTheme.colorScheme.surface,
+    bottomBar = {
+      NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        Screen.entries.forEach { tab ->
+          NavigationBarItem(
+            selected = screen == tab,
+            onClick = { screen = tab },
+            icon = { Icon(painterResource(tab.icon), contentDescription = null) },
+            label = { Text(tab.label) },
+            colors = NavigationBarItemDefaults.colors(
+              selectedIconColor = MaterialTheme.colorScheme.primary,
+              selectedTextColor = MaterialTheme.colorScheme.primary,
+            ),
+          )
+        }
+      }
+    },
+  ) { insets ->
+    Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
+      if (!compact && !WindowInsets.isImeVisible) BrandHeader()
+      issue?.let {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+          TextButton(onClick = { watcher.issue.value = null }) { Text("关闭") }
+        }
+      }
+      pages.SaveableStateProvider(screen) {
+        when (screen) {
+          Screen.Inbox -> NotificationInbox(recent)
+          Screen.Sources -> NotificationSources(recent.map { it.packageName }.distinct().sorted())
+          Screen.Scripts -> ForwardSettings(recent, draft) { screen = Screen.Deliveries }
+          Screen.Deliveries -> DeliveryScreen()
+        }
       }
     }
+  }
+}
 
-    issue?.let {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = { watcher.issue.value = null }) { Text("关闭") }
-      }
+@Composable
+private fun BrandHeader() {
+  Row(
+    Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp))) {
+      Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.fillMaxSize().scale(1.5f))
+      Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize().scale(1.5f))
     }
-    when (screen) {
-      Screen.Inbox -> NotificationInbox(recent)
-      Screen.Sources -> NotificationSources(recent.map { it.packageName }.distinct().sorted())
-      Screen.Scripts -> ForwardSettings(recent, draft) { screen = Screen.Deliveries }
-      Screen.Deliveries -> DeliveryScreen()
-    }
+    Text(
+      stringResource(R.string.app_name),
+      style = MaterialTheme.typography.headlineSmall,
+      fontWeight = FontWeight.SemiBold,
+    )
   }
 }
 
