@@ -38,7 +38,14 @@ internal class WatcherRuntime(private val context: Context) {
   val config = MutableStateFlow(ForwardConfig())
   val issue = MutableStateFlow<String?>(null)
   val statuses = MutableStateFlow<Map<String, Outcome>>(emptyMap())
-  val logs = store.changes.map { store.logs() }
+  val logs = store.changes.map {
+    try {
+      store.logs()
+    } catch (e: android.database.SQLException) {
+      report("无法读取转发记录", e)
+      emptyList()
+    }
+  }
     .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
   val runner = DeliveryRunner(store, { config.value }, preferences::secret, HttpsTransport) { id, result ->
     statuses.update { it + (id to result) }
@@ -135,6 +142,7 @@ internal class WatcherRuntime(private val context: Context) {
 
   suspend fun setEnabled(id: String, enabled: Boolean) = change { settings ->
     preferences.scripts(settings.scripts.map { if (it.id == id) it.copy(enabled = enabled) else it })
+    statuses.update { it - id }
   }
 
   suspend fun remove(id: String) = change { settings ->

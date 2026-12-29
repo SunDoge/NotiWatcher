@@ -114,7 +114,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
     onDismissRequest = { choosingExample = false },
     title = { Text("添加示例脚本") },
     text = {
-      Column {
+      Column(Modifier.verticalScroll(rememberScrollState())) {
         Hint("添加后默认停用，可先选择通知试跑。")
         for (example in ScriptExample.entries) {
           Column(Modifier.fillMaxWidth().clickable {
@@ -263,7 +263,13 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
       val last = statuses[script.id]
       SwitchSetting(
         script.name,
-        last?.let { "${it.state.label} · ${it.detail}" } ?: if (script.enabled) "已启用" else "已停用",
+        when {
+          !script.enabled -> "已停用"
+          !config.canDispatch -> "已启用 · 等待配置转发目标"
+          last == null -> "已启用"
+          last.state == DeliveryState.SKIPPED -> "最近通知未命中"
+          else -> "${last.state.label} · ${last.detail}"
+        },
         script.enabled, !busy && !switching,
       ) { enabled ->
         perform {

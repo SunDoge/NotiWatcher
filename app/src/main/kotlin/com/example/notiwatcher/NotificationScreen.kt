@@ -187,7 +187,11 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
               }
             }
             TextButton(onClick = {
-              context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+              try {
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+              } catch (_: android.content.ActivityNotFoundException) {
+                feedback = "请在系统设置中搜索「通知使用权」，并允许 NotiWatcher。"
+              }
             }) { Text(if (authorized) "管理授权" else "开启通知使用权") }
           }
           feedback?.let {
@@ -200,7 +204,7 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
     item {
       SwitchSetting(
         "本地保存最近通知",
-        if (config.saveHistory) "加密保存最近 $HISTORY_LIMIT 条，关闭后删除已保存的历史。"
+        if (config.saveHistory) "从开启时起加密保存最近 $HISTORY_LIMIT 条，关闭后删除已存历史。"
         else "仅在内存中保留通知。转发队列单独保存。",
         config.saveHistory,
       ) { enabled ->
