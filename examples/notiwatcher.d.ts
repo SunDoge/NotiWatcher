@@ -18,12 +18,13 @@ export interface ForwardContext {
   readonly eventId: string;
   /** SHA-256 of the UTF-8 input, as lowercase hexadecimal. */
   sha256(value: string): string;
-  /** HMAC-SHA256 of the UTF-8 input using the configured key, as lowercase hexadecimal. */
+  /** Worker only. HMAC-SHA256 of the UTF-8 input, as lowercase hexadecimal. */
   hmacSha256(value: string): string;
 }
 
 export interface ForwardRequest {
   /** The exact JSON string to send after signing. */
   body: string;
+  /** Custom Worker headers. Airpost sets its own headers. */
   headers?: Record<string, string>;
 }
