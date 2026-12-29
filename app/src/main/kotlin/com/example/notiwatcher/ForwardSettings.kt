@@ -69,6 +69,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
   val changed = switching || endpoint.trim() != config.endpoint || draft.secret.isNotEmpty()
   var feedback by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
+  var choosingExample by remember { mutableStateOf(false) }
   var confirmTest by remember { mutableStateOf(false) }
   var confirmClear by remember { mutableStateOf(false) }
   var confirmSave by remember { mutableStateOf(false) }
@@ -109,6 +110,26 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
     if (uri != null) perform { "已导入 ${watcher.import(uri)}，默认停用" }
   }
 
+  if (choosingExample) AlertDialog(
+    onDismissRequest = { choosingExample = false },
+    title = { Text("添加示例脚本") },
+    text = {
+      Column {
+        Hint("添加后默认停用，可先选择通知试跑。")
+        for (example in ScriptExample.entries) {
+          Column(Modifier.fillMaxWidth().clickable {
+            choosingExample = false
+            perform { "已添加 ${watcher.addExample(example)}，默认停用" }
+          }.padding(vertical = 16.dp)) {
+            Text(example.label, style = MaterialTheme.typography.titleMedium)
+            Hint(example.description)
+          }
+          HorizontalDivider()
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = { choosingExample = false }) { Text("关闭") } },
+  )
   if (confirmSave) ConfirmAction(
     "更改转发目标？",
     if (switching) "切换模式会停用脚本并取消待发送任务。离开 Airpost 模式后将删除推送 Token。"
@@ -224,9 +245,15 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
           config.restrictSources && config.sources.isEmpty() -> Hint("尚未选择允许转发的应用，请前往「来源」设置。")
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("转发脚本", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-          TextButton(enabled = !busy, onClick = { importer.launch("*/*") }) { Text("导入 JS") }
+        FlowRow(
+          Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+          itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("转发脚本", style = MaterialTheme.typography.titleLarge)
+          Row {
+            TextButton(enabled = !busy, onClick = { choosingExample = true }) { Text("添加示例") }
+            TextButton(enabled = !busy, onClick = { importer.launch("*/*") }) { Text("导入 JS") }
+          }
         }
         Hint("只导入可信脚本。启用后，允许来源的通知会交给脚本处理，未命中规则时不会发送。")
         if (config.scripts.isEmpty()) Text("尚未导入脚本，自动转发未开启。")

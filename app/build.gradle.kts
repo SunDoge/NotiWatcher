@@ -4,6 +4,13 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+// Package only the reviewed examples. Other local scripts may contain private configuration.
+val exampleAssets = layout.buildDirectory.dir("generated/notiwatcher/exampleAssets")
+val bundleExamples by tasks.registering(Sync::class) {
+  from(rootProject.file("examples")) { include("weverse.js", "xiaohongshu-order.js") }
+  into(exampleAssets)
+}
+
 android {
   namespace = "com.example.notiwatcher"
   compileSdk = 36
@@ -16,6 +23,7 @@ android {
     versionName = "1.0"
   }
 
+  sourceSets.getByName("main").assets.directories.add(exampleAssets.get().asFile.absolutePath)
   sourceSets.getByName("test").resources.directories.add("../examples")
 
   buildTypes {
@@ -41,6 +49,8 @@ android {
     }
   }
 }
+
+tasks.named("preBuild") { dependsOn(bundleExamples) }
 
 kotlin {
   jvmToolchain(17)

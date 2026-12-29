@@ -12,6 +12,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+internal enum class ScriptExample(val file: String, val label: String, val description: String) {
+  WEVERSE("weverse.js", "Weverse", "转发 co.benx.weverse 的通知"),
+  XIAOHONGSHU("xiaohongshu-order.js", "小红书订单", "只转发标题或正文含「有人下单」的小红书通知"),
+}
+
 @Serializable
 internal data class ForwardScript(
   val id: String,

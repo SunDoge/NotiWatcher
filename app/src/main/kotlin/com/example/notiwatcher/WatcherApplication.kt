@@ -117,8 +117,14 @@ internal class WatcherRuntime(private val context: Context) {
     preferences.sources(restricted, packages)
   }
 
-  suspend fun import(uri: Uri): String {
-    val script = withContext(Dispatchers.IO) { readScript(context, uri) }
+  suspend fun import(uri: Uri): String = addScript(withContext(Dispatchers.IO) { readScript(context, uri) })
+
+  suspend fun addExample(example: ScriptExample): String {
+    val source = withContext(Dispatchers.IO) { context.assets.open(example.file).bufferedReader().use { it.readText() } }
+    return addScript(ForwardScript(UUID.randomUUID().toString(), example.file, source))
+  }
+
+  private suspend fun addScript(script: ForwardScript): String {
     ForwardScripts.checkScript(script)
     change { settings ->
       require(settings.scripts.none { it.source == script.source }) { "相同脚本已导入" }
