@@ -114,7 +114,13 @@ internal fun DeliveryScreen() {
           Text(entry.state.label, color = color, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         }
         Hint("${entry.packageName} · ${timeLabel(entry.updatedAt)}")
-        Text(entry.detail, style = MaterialTheme.typography.bodyMedium)
+        val detail = if (entry.state == DeliveryState.SENT && entry.attempts > 1) {
+          "${entry.detail} · 第 ${entry.attempts} 次成功"
+        } else entry.detail
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text(detail, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+          Hint("#${entry.eventId.take(10)}")
+        }
         if (entry.state == DeliveryState.PENDING || entry.state == DeliveryState.FAILED) {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val pending = entry.state == DeliveryState.PENDING

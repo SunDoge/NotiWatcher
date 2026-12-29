@@ -74,7 +74,12 @@ internal class WatcherRuntime(private val context: Context) {
     }
   }
 
-  fun receive(entry: ReceivedNotification, localTest: Boolean) = background {
+  fun receive(
+    received: ReceivedNotification,
+    localTest: Boolean,
+    loadAvatar: (() -> String?)? = null,
+  ) = background {
+    val entry = if (loadAvatar == null) received else received.copy(avatarBase64 = loadAvatar())
     NotificationHistory.record(entry)
     val settings = config.value
     val targets = if (localTest || settings.endpoint.isEmpty() || !settings.allows(entry.packageName)) {

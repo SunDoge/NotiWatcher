@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun ConfirmAction(
@@ -65,7 +66,9 @@ internal fun Hint(text: String, modifier: Modifier = Modifier) {
 internal fun timeLabel(millis: Long): String {
   val context = LocalContext.current
   val date = Date(millis)
-  val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
+  val skeleton = if (android.text.format.DateFormat.is24HourFormat(context)) "Hms" else "hms"
+  val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), skeleton)
+  val time = android.text.format.DateFormat.format(pattern, date).toString()
   return if (android.text.format.DateUtils.isToday(millis)) time
   else "${DateFormat.getDateInstance(DateFormat.SHORT).format(date)} $time"
 }

@@ -83,17 +83,14 @@ class NotificationWatcherService : NotificationListenerService() {
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
-    val extras = sbn.notification.extras
-    val notification = ReceivedNotification(
-      key = sbn.key,
-      packageName = sbn.packageName,
-      title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-      text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-        ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty(),
-      postedAt = sbn.postTime,
-      avatarBase64 = if (sbn.packageName == "com.xingin.xhs") senderAvatar(sbn.notification) else null,
-    )
-    watcher.receive(notification, sbn.packageName == packageName && sbn.tag == TestNotification.TAG)
+    val entry = sbn.notification.readEntry(sbn.key, sbn.packageName, sbn.postTime) ?: return
+    val test = sbn.packageName == packageName && sbn.tag == TestNotification.TAG
+    if (entry.packageName == "com.xingin.xhs") {
+      // Resolving the sender icon and PNG encoding can involve I/O. Keep both off the listener thread.
+      watcher.receive(entry, test) { senderAvatar(sbn.notification) }
+    } else {
+      watcher.receive(entry, test)
+    }
   }
 
   private fun senderAvatar(notification: Notification): String? {
@@ -114,4 +111,14 @@ class NotificationWatcherService : NotificationListenerService() {
       }
     }.getOrNull()
   }
+}
+
+internal fun Notification.readEntry(key: String, source: String, time: Long): ReceivedNotification? {
+  fun field(name: String) = extras.getCharSequence(name)?.toString()?.takeIf { it.isNotBlank() }
+  val title = field(Notification.EXTRA_TITLE) ?: field(Notification.EXTRA_TITLE_BIG).orEmpty()
+  val text = field(Notification.EXTRA_BIG_TEXT) ?: field(Notification.EXTRA_TEXT)
+    ?: extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n").orEmpty()
+  // Android may post empty, synthetic summaries when it groups a burst of notifications.
+  if (flags and Notification.FLAG_GROUP_SUMMARY != 0 && title.isBlank() && text.isBlank()) return null
+  return ReceivedNotification(key, source, title, text, time)
 }

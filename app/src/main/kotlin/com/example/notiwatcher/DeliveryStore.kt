@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 
 internal data class DeliveryLog(
   val id: Long,
+  val eventId: String,
   val scriptName: String,
   val packageName: String,
   val state: DeliveryState,
@@ -252,15 +253,15 @@ internal class DeliveryStore(context: Context, name: String = "watcher.db") :
   }
 
   fun logs(): List<DeliveryLog> = query(
-    """SELECT id, script_name, package_name, state, detail, attempts, updated_at, due_at
+    """SELECT id, event_id, script_name, package_name, state, detail, attempts, updated_at, due_at
        FROM deliveries ORDER BY updated_at DESC, id DESC""", null,
   ) { cursor ->
     buildList {
       while (cursor.moveToNext()) {
         add(DeliveryLog(
-          cursor.getLong(0), cursor.getString(1), cursor.getString(2),
-          DeliveryState.valueOf(cursor.getString(3)), cursor.getString(4), cursor.getInt(5),
-          cursor.getLong(6), cursor.getLong(7),
+          cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
+          DeliveryState.valueOf(cursor.getString(4)), cursor.getString(5), cursor.getInt(6),
+          cursor.getLong(7), cursor.getLong(8),
         ))
       }
     }
