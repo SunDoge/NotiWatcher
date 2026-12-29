@@ -86,7 +86,9 @@ internal fun NotificationScreen() {
   val watcher = LocalContext.current.watcher
   val issue by watcher.issue.collectAsStateWithLifecycle()
   val draft = remember { ForwardDraft() }
-  val recent by NotificationHistory.recent.collectAsStateWithLifecycle()
+  val config by watcher.config.collectAsStateWithLifecycle()
+  val history by NotificationHistory.recent.collectAsStateWithLifecycle()
+  val recent = remember(history, config.sources) { history.filter { config.allows(it.packageName) } }
   var screen by rememberSaveable { mutableStateOf(Screen.Inbox) }
   val pages = rememberSaveableStateHolder()
 
@@ -122,8 +124,8 @@ internal fun NotificationScreen() {
       }
       pages.SaveableStateProvider(screen) {
         when (screen) {
-          Screen.Inbox -> NotificationInbox(recent)
-          Screen.Sources -> NotificationSources(recent.map { it.packageName }.distinct().sorted())
+          Screen.Inbox -> NotificationInbox(recent, history.size - recent.size) { screen = Screen.Sources }
+          Screen.Sources -> NotificationSources(history.map { it.packageName }.toSet())
           Screen.Scripts -> ForwardSettings(recent, draft) { screen = Screen.Deliveries }
           Screen.Deliveries -> DeliveryScreen()
         }
@@ -152,14 +154,14 @@ private fun BrandHeader() {
 }
 
 @Composable
-private fun NotificationInbox(recent: List<ReceivedNotification>) {
+private fun NotificationInbox(recent: List<ReceivedNotification>, hiddenCount: Int, chooseApps: () -> Unit) {
   val context = LocalContext.current
   val watcher = context.watcher
   val config by watcher.config.collectAsStateWithLifecycle()
   val scope = rememberCoroutineScope()
   var clearing by remember { mutableStateOf(false) }
   if (clearing) ConfirmAction(
-    "清空最近通知？", "将清空列表及本地保存的通知。转发任务和记录不受影响。", "清空通知", { clearing = false },
+    "清空最近通知？", "将删除所有应用的通知历史，包括已移出白名单的应用。转发任务和记录不受影响。", "清空通知", { clearing = false },
   ) { watcher.clearHistory() }
   var authorized by remember { mutableStateOf(false) }
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -167,14 +169,15 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
     if (authorized) NotificationWatcherService.reconnect(context)
   }
   val connected by NotificationHistory.connected.collectAsStateWithLifecycle()
-  var expectedText by rememberSaveable { mutableStateOf<String?>(null) }
+  val lastObserved by TestNotification.lastObserved.collectAsStateWithLifecycle()
   var sentAfter by rememberSaveable { mutableLongStateOf(0L) }
-  var feedback by rememberSaveable { mutableStateOf<String?>(null) }
+  var feedback by remember { mutableStateOf<String?>(null) }
 
   fun postTest() {
     try {
-      sentAfter = System.currentTimeMillis()
-      expectedText = TestNotification.post(context)
+      val start = System.currentTimeMillis()
+      TestNotification.post(context)
+      sentAfter = start
       feedback = "测试通知已发送，正在等待监听回调。"
     } catch (error: IllegalStateException) {
       feedback = error.message
@@ -186,18 +189,15 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
   val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) postTest() else feedback = "请在系统设置中允许 NotiWatcher 发送通知。"
   }
-  val observed = expectedText != null && recent.any {
-    it.packageName == context.packageName && it.text == expectedText && it.postedAt >= sentAfter
-  }
-  LaunchedEffect(expectedText, sentAfter, observed) {
-    if (expectedText == null) return@LaunchedEffect
-    if (observed) {
+  LaunchedEffect(sentAfter, lastObserved) {
+    if (sentAfter == 0L) return@LaunchedEffect
+    if (lastObserved >= sentAfter) {
       feedback = "已收到测试通知，监听正常。"
     } else {
       delay(5_000)
       feedback = "暂未收到测试通知，请检查通知使用权后重试。"
     }
-    expectedText = null
+    sentAfter = 0L
   }
 
   val colors = MaterialTheme.colorScheme
@@ -206,25 +206,29 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
       Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainerHigh,
+        color = colors.secondaryContainer,
         contentColor = colors.onSurface,
       ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(8.dp).background(if (connected) colors.primary else colors.outline, CircleShape))
+            val listening = authorized && connected && config.sources.isNotEmpty()
+            Box(Modifier.size(9.dp).background(if (listening) colors.primary else colors.onSurfaceVariant, CircleShape))
             Text(
               when {
                 !authorized -> "需要通知使用权"
                 !connected -> "等待系统连接"
-                else -> "监听中"
+                config.sources.isEmpty() -> "尚未选择监听应用"
+                else -> "正在监听 ${config.sources.size} 个应用"
               },
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold,
             )
           }
+          if (config.sources.isEmpty()) Hint("只接收白名单内的应用通知，未选择时暂停监听。")
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (authorized && config.sources.isEmpty()) Button(onClick = chooseApps) { Text("选择应用") }
             if (authorized) {
-              Button(onClick = {
+              TextButton(onClick = {
                 if (Build.VERSION.SDK_INT >= 33 &&
                   context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                 ) {
@@ -239,13 +243,19 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
                 }) { Text("重新连接") }
               }
             }
-            TextButton(onClick = {
+            val manageAccess = {
               try {
                 context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
               } catch (_: android.content.ActivityNotFoundException) {
                 feedback = "请在系统设置中搜索「通知使用权」，并允许 NotiWatcher。"
               }
-            }) { Text(if (authorized) "管理授权" else "开启通知使用权") }
+            }
+            if (authorized) {
+              TextButton(onClick = manageAccess) { Text("管理授权") }
+            } else {
+              Button(onClick = manageAccess) { Text("开启通知使用权") }
+              TextButton(onClick = chooseApps) { Text(if (config.sources.isEmpty()) "选择应用" else "管理应用") }
+            }
           }
           feedback?.let {
             Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -277,10 +287,12 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text("最近通知", style = MaterialTheme.typography.titleLarge)
-        if (recent.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("清空") }
+        if (recent.isNotEmpty() || hiddenCount > 0) TextButton(onClick = { clearing = true }) { Text("清空") }
       }
-      if (recent.isEmpty()) {
-        Text("收到通知后会显示在这里。", modifier = Modifier.padding(top = 12.dp), color = colors.onSurfaceVariant)
+      if (hiddenCount > 0) {
+        Hint("已隐藏来自未选应用的 ${hiddenCount} 条历史通知，重新勾选后可查看。", Modifier.padding(vertical = 8.dp))
+      } else if (recent.isEmpty()) {
+        Text("白名单应用的通知会显示在这里。", modifier = Modifier.padding(top = 12.dp), color = colors.onSurfaceVariant)
       }
     }
     items(recent, key = { it.key }) { entry ->

@@ -83,13 +83,15 @@ class NotificationWatcherService : NotificationListenerService() {
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
-    val entry = sbn.notification.readEntry(sbn.key, sbn.packageName, sbn.postTime) ?: return
-    val test = sbn.packageName == packageName && sbn.tag == TestNotification.TAG
-    if (entry.packageName == "com.xingin.xhs") {
-      // Resolving the sender icon and PNG encoding can involve I/O. Keep both off the listener thread.
-      watcher.receive(entry, test) { senderAvatar(sbn.notification) }
-    } else {
-      watcher.receive(entry, test)
+    if (sbn.packageName == packageName && sbn.tag == TestNotification.TAG) {
+      TestNotification.lastObserved.value = sbn.postTime
+      return
+    }
+    // Defer reading extras and resolving icons until the source has passed the allowlist.
+    watcher.receive(sbn.packageName) {
+      val entry = sbn.notification.readEntry(sbn.key, sbn.packageName, sbn.postTime) ?: return@receive null
+      if (entry.packageName == "com.xingin.xhs") entry.copy(avatarBase64 = senderAvatar(sbn.notification))
+      else entry
     }
   }
 

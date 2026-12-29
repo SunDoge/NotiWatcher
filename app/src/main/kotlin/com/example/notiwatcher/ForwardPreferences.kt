@@ -14,7 +14,6 @@ internal data class ForwardConfig(
   val mode: ForwardMode = ForwardMode.WORKER,
   val hasSecret: Boolean = false,
   val scripts: List<ForwardScript> = emptyList(),
-  val restrictSources: Boolean = false,
   val sources: Set<String> = emptySet(),
   val saveHistory: Boolean = false,
 ) {
@@ -24,7 +23,7 @@ internal data class ForwardConfig(
   val destinationHash: String
     get() = ForwardScripts.sha256(if (mode == ForwardMode.AIRPOST) "airpost|$endpoint" else endpoint)
 
-  fun allows(packageName: String) = !restrictSources || packageName in sources
+  fun allows(packageName: String) = packageName in sources
 
   fun validateDestination(input: String, secret: String, target: ForwardMode, clearSecret: Boolean = false): String {
     if (target == ForwardMode.WORKER) return if (input.isEmpty()) "" else endpointUri(input).toString()
@@ -53,7 +52,7 @@ internal class ForwardPreferences(private val prefs: SharedPreferences) {
     hasSecret = if (airpost) prefs.contains(TOKEN)
     else prefs.contains(WRAPPED_SECRET) || !prefs.getString("secret", "").isNullOrEmpty(),
     scripts = Json.decodeFromString(prefs.getString("scripts", null) ?: "[]"),
-    restrictSources = prefs.getBoolean("restrictSources", false),
+    // Reuse existing selections, even if an older version had its forwarding filter turned off.
     sources = prefs.getStringSet("sources", null).orEmpty().toSet(),
     saveHistory = prefs.getBoolean("saveHistory", false),
   )
@@ -111,8 +110,8 @@ internal class ForwardPreferences(private val prefs: SharedPreferences) {
   fun scripts(value: List<ForwardScript>) =
     prefs.edit().putString("scripts", Json.encodeToString(value)).save()
 
-  fun sources(restrict: Boolean, packages: Set<String>) =
-    prefs.edit().putBoolean("restrictSources", restrict).putStringSet("sources", packages.toSet()).save()
+  fun sources(packages: Set<String>) =
+    prefs.edit().remove("restrictSources").putStringSet("sources", packages.toSet()).save()
 
   fun history(enabled: Boolean) = prefs.edit().putBoolean("saveHistory", enabled).save()
 

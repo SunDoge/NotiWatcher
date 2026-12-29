@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,18 +82,17 @@ internal class WatcherRuntime(private val context: Context) {
     }
   }
 
-  fun receive(
-    received: ReceivedNotification,
-    localTest: Boolean,
-    loadAvatar: (() -> String?)? = null,
-  ) = background {
-    val entry = if (loadAvatar == null) received else received.copy(avatarBase64 = loadAvatar())
-    NotificationHistory.record(entry)
-    val settings = config.value
-    val targets = if (localTest || !settings.canDispatch || !settings.allows(entry.packageName)) {
-      emptyList()
-    } else settings.scripts.filter { it.enabled }
-    if (store.record(entry, settings, targets, settings.saveHistory)) scheduler.schedule()
+  fun receive(packageName: String, read: () -> ReceivedNotification?): Job? {
+    // A cold service may receive a callback before the saved allowlist has loaded.
+    if (ready.isCompleted && !config.value.allows(packageName)) return null
+    return background {
+      val settings = config.value
+      if (!settings.allows(packageName)) return@background
+      val entry = read() ?: return@background
+      NotificationHistory.record(entry)
+      val targets = if (settings.canDispatch) settings.scripts.filter { it.enabled } else emptyList()
+      if (store.record(entry, settings, targets, settings.saveHistory)) scheduler.schedule()
+    }
   }
 
   fun clearHistory() = background {
@@ -120,8 +120,11 @@ internal class WatcherRuntime(private val context: Context) {
     if (it.mode != mode || it.endpoint != endpoint) statuses.value = emptyMap()
   }
 
-  suspend fun sources(restricted: Boolean, packages: Set<String>) = change {
-    preferences.sources(restricted, packages)
+  // Serialize individual taps against the latest selection, even when the user changes tabs.
+  fun setSource(packageName: String, enabled: Boolean) = background {
+    change { current ->
+      preferences.sources(if (enabled) current.sources + packageName else current.sources - packageName)
+    }
   }
 
   suspend fun import(uri: Uri): String = addScript(withContext(Dispatchers.IO) { readScript(context, uri) })

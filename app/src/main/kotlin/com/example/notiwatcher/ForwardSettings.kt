@@ -254,7 +254,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
           changed -> Hint("保存后生效。清空地址并保存可停止转发。")
           airpost && !hasSecret -> Hint("请保存地址和推送 Token 以启用 Airpost。")
           config.endpoint.isEmpty() || !hasSecret -> Hint("保存地址和${credential}后可以测试连接。")
-          config.restrictSources && config.sources.isEmpty() -> Hint("尚未选择允许转发的应用，请前往「来源」设置。")
+          config.sources.isEmpty() -> Hint("自动转发已暂停，请先在「来源」中选择要监听的应用。")
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
         FlowRow(
@@ -267,7 +267,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
             TextButton(enabled = !busy, onClick = { importer.launch("*/*") }) { Text("导入 JS") }
           }
         }
-        Hint("只导入可信脚本。启用后，允许来源的通知会交给脚本处理，未命中规则时不会发送。")
+        Hint("只导入可信脚本。已启用的脚本可读取白名单应用的通知，命中规则后才会发送。")
         if (config.scripts.isEmpty()) Text("尚未导入脚本，自动转发未开启。")
       }
     }

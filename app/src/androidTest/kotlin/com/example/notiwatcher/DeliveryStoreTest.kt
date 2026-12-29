@@ -25,7 +25,7 @@ class DeliveryStoreTest {
   private var db = DeliveryStore(context, name)
   private val event = ReceivedNotification("key", "app", "标题", "敏感内容", 1234)
   private val script = ForwardScript("rule", "test.js", "function forward(n) { return {body: n.text} }", true)
-  private val config = ForwardConfig(endpoint = "https://worker.example", scripts = listOf(script))
+  private val config = ForwardConfig(endpoint = "https://worker.example", scripts = listOf(script), sources = setOf("app"))
 
   @After
   fun close() {
@@ -85,12 +85,42 @@ class DeliveryStoreTest {
   }
 
   @Test
+  fun existingSelectionsBecomeTheAllowlistAndLegacyAllowAllIsIgnored() {
+    val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    val settings = ForwardPreferences(prefs)
+    assertFalse(settings.read().allows(event.packageName))
+    for (legacyFilter in listOf(false, true)) {
+      prefs.edit().putBoolean("restrictSources", legacyFilter).putStringSet("sources", setOf("app")).commit()
+      assertTrue(settings.read().allows("app"))
+      assertFalse(settings.read().allows("other"))
+    }
+    settings.sources(emptySet())
+    assertFalse(ForwardPreferences(prefs).read().allows("app"))
+  }
+
+  @Test
+  fun excludedSourcesAreRejectedBeforeReadingNotificationContent() = runBlocking {
+    val watcher = context.watcher
+    watcher.ready.await()
+    val blocked = "org.example.blocked.${UUID.randomUUID()}"
+    var read = false
+    watcher.receive(blocked) {
+      read = true
+      event.copy(packageName = blocked)
+    }?.join()
+    assertFalse(read)
+    assertTrue(NotificationHistory.recent.value.none { it.packageName == blocked })
+    assertTrue(watcher.store.history().none { it.packageName == blocked })
+    assertTrue(watcher.store.logs().none { it.packageName == blocked })
+  }
+
+  @Test
   fun changingRecipientDisablingScriptsOrRestrictingSourcesCancelsOfflineRows() {
     val newSettings = listOf(
       config.copy(endpoint = "https://other.example"),
       config.copy(scripts = emptyList()),
       config.copy(scripts = listOf(script.copy(enabled = false))),
-      config.copy(restrictSources = true),
+      config.copy(sources = emptySet()),
     )
     for ((index, settings) in newSettings.withIndex()) {
       db.record(event.copy(postedAt = index.toLong()), config, config.scripts, false)

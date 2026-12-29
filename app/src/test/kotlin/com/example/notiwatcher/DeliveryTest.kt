@@ -99,13 +99,27 @@ class DeliveryTest {
   }
 
   @Test
-  fun sourceSelectionDefaultsToAllAndEmptyAllowlistExcludesAll() {
-    val unrestricted = ForwardConfig()
-    assertTrue(unrestricted.allows("app"))
-    val restricted = unrestricted.copy(restrictSources = true)
-    assertFalse(restricted.allows("app"))
-    val selected = restricted.copy(sources = setOf("app"))
+  fun listeningIsOptInAndRequiresAnExactPackageName() {
+    assertFalse(ForwardConfig().allows("app"))
+    val selected = ForwardConfig(sources = setOf("app"))
     assertTrue(selected.allows("app"))
     assertFalse(selected.allows("app.extra"))
+    assertFalse(selected.allows("App"))
+    assertFalse(selected.copy(sources = emptySet()).allows("app"))
+  }
+
+  @Test
+  fun appPickerSearchesNamesAndPackagesAndKeepsNonLauncherSelections() {
+    val installed = listOf(SourceApp("com.xingin.xhs", "小红书"), SourceApp("co.benx.weverse", "Weverse"))
+    val selected = setOf("com.xingin.xhs", "net.example.hidden")
+    val known = setOf("co.benx.weverse", "net.example.hidden", "org.example.other")
+    fun names(query: String, only: Boolean = false) =
+      sourceChoices(installed, known, selected, query, only).map { it.packageName }
+    assertEquals(listOf("com.xingin.xhs"), names(" 红书 "))
+    assertEquals(listOf("co.benx.weverse"), names("BENX"))
+    assertEquals(listOf("com.xingin.xhs", "net.example.hidden"), names("", true))
+    assertEquals(4, names("").size)
+    assertTrue(names("weverse", true).isEmpty())
+    assertTrue(sourceChoices(installed, known, emptySet(), "", true).isEmpty())
   }
 }

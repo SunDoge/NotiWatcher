@@ -2,8 +2,12 @@ package com.example.notiwatcher
 
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -28,6 +32,26 @@ class NotificationScreenTest {
       assertTrue(bounds.top > (window.top + window.bottom) / 2)
       assertTrue(bounds.right - bounds.left >= 48.dp && bounds.bottom - bounds.top >= 48.dp)
       tab.performClick().assertIsSelected()
+    }
+  }
+
+  @Test
+  fun addAndRemoveAnAppWithoutALauncherIcon() {
+    val watcher = compose.activity.watcher
+    val name = "org.example.notiwatcher.fixture"
+    try {
+      compose.onNodeWithText("来源").performClick()
+      compose.onNode(hasSetTextAction()).performTextReplacement(name)
+      compose.waitUntil(5_000) { compose.onAllNodes(hasText("添加到白名单")).fetchSemanticsNodes().isNotEmpty() }
+      compose.onNodeWithText("添加到白名单").performClick()
+      compose.waitUntil(5_000) { watcher.config.value.allows(name) }
+      compose.onNodeWithText("只看已选", substring = true).performClick()
+      compose.onNodeWithText("通知").performClick()
+      compose.onNodeWithText("来源").performClick()
+      compose.onNode(hasText(name) and isToggleable()).assertIsOn().performClick()
+      compose.waitUntil(5_000) { !watcher.config.value.allows(name) }
+    } finally {
+      runBlocking { watcher.setSource(name, false).join() }
     }
   }
 
