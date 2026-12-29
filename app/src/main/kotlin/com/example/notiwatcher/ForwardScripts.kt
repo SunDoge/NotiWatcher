@@ -1,23 +1,12 @@
 package com.example.notiwatcher
 
-import android.content.Context
-import android.net.Uri
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.evaluate
 import com.dokar.quickjs.quickJs
-import java.net.URI
 import java.security.MessageDigest
-import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import javax.net.ssl.HttpsURLConnection
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -35,128 +24,65 @@ internal data class ForwardScript(
 internal data class ForwardRequest(val body: String, val headers: Map<String, String> = emptyMap())
 
 internal object ForwardScripts {
-  private const val MAX_SOURCE_BYTES = 128 * 1024
   private const val MAX_BODY_BYTES = 1024 * 1024
-  private val execution = Mutex()
-  private val results = MutableStateFlow<Map<String, String>>(emptyMap())
-  val statuses = results.asStateFlow()
-  private val missed = MutableStateFlow(0)
-  val droppedNotifications = missed.asStateFlow()
+  // QuickJS 1.0.x uses JNI strings. Escape UTF-16 surrogate pairs in JSON at both ends
+  // of the bridge, including inputs to hash functions. The signed bytes must match the HTTP body.
+  private val bridge = """
+    function encodeForJvm(value) {
+      return JSON.stringify(value).replace(/[\uD800-\uDFFF]/g,
+        c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    }
+    function sha256(value) { return nativeSha256(encodeForJvm(value)); }
+    function hmacSha256(value) { return nativeHmacSha256(encodeForJvm(value)); }
+  """.trimIndent()
 
-  fun recordDroppedNotification() {
-    missed.update { it + 1 }
-  }
-
-  private fun prefs(context: Context) =
-    context.getSharedPreferences("forwarding", Context.MODE_PRIVATE)
-
-  fun endpoint(context: Context): String = prefs(context).getString("endpoint", "").orEmpty()
-  fun hasSecret(context: Context): Boolean = secret(context).isNotEmpty()
-  private fun secret(context: Context): String = prefs(context).getString("secret", "").orEmpty()
-
-  fun configure(context: Context, endpoint: String, secret: String) {
-    if (endpoint.isNotEmpty()) endpointUri(endpoint)
-    check(prefs(context).edit().putString("endpoint", endpoint).apply {
-      if (secret.isNotEmpty()) putString("secret", secret)
-    }.commit()) { "无法保存转发配置" }
-  }
-
-  private fun endpointUri(value: String): URI = URI(value).also {
-    require(it.scheme == "https" && it.host != null && it.userInfo == null && it.fragment == null) {
-      "请输入有效的 HTTPS Worker 地址"
+  private fun String.escapeSurrogates(): String = buildString {
+    for (c in this@escapeSurrogates) {
+      if (c.isSurrogate()) append("\\u").append(c.code.toString(16)) else append(c)
     }
   }
 
-  fun scripts(context: Context): List<ForwardScript> =
-    Json.decodeFromString(prefs(context).getString("scripts", "[]") ?: "[]")
+  private val engine = Dispatchers.Default.limitedParallelism(1)
 
-  @Synchronized
-  fun setEnabled(context: Context, id: String, enabled: Boolean) {
-    save(context, scripts(context).map { if (it.id == id) it.copy(enabled = enabled) else it })
-  }
+  fun eventId(notification: ReceivedNotification) = sha256(Json.encodeToString(listOf(
+    notification.key, notification.postedAt.toString(), notification.title, notification.text,
+  )))
 
-  @Synchronized
-  fun remove(context: Context, id: String) {
-    save(context, scripts(context).filterNot { it.id == id })
-    results.update { it - id }
-  }
-
-  suspend fun import(context: Context, uri: Uri): ForwardScript = withContext(Dispatchers.IO) {
-    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-      null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "forward.js"
-    val source = requireNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
-      val output = java.io.ByteArrayOutputStream()
-      val buffer = ByteArray(8192)
-      var count = stream.read(buffer)
-      while (count != -1) {
-        require(output.size() + count <= MAX_SOURCE_BYTES) { "脚本不能超过 128 KB" }
-        output.write(buffer, 0, count)
-        count = stream.read(buffer)
-      }
-      output.toByteArray().decodeToString(throwOnInvalidSequence = true)
-    }
-    require(source.isNotBlank()) { "脚本为空" }
-    ForwardScript(UUID.randomUUID().toString(), name, source.removePrefix("\uFEFF")).also {
-      synchronized(this@ForwardScripts) { save(context, scripts(context) + it) }
+  suspend fun checkScript(script: ForwardScript) = withContext(engine) {
+    quickJs {
+      memoryLimit = 16L * 1024 * 1024
+      evaluationTimeoutMillis = 500
+      evaluate<Any?>(bridge)
+      evaluate<Any?>(script.source + "\n;void 0", filename = script.name)
+      require(evaluate<Boolean>("typeof forward === 'function'")) { "请定义 forward 函数" }
     }
   }
 
-  private fun save(context: Context, scripts: List<ForwardScript>) {
-    check(prefs(context).edit().putString("scripts", Json.encodeToString(scripts)).commit()) {
-      "无法保存脚本"
-    }
-  }
-
-  suspend fun preview(context: Context, script: ForwardScript, notification: ReceivedNotification): String =
-    execution.withLock {
-      val request = evaluate(script, notification, secret(context))
-      if (request == null) "规则未命中"
-      else "请求体\n${request.body}\n\n请求头\n${request.headers.keys.joinToString()}"
-    }
-
-  suspend fun forward(context: Context, notification: ReceivedNotification) {
-    execution.withLock {
-      val endpoint = endpoint(context)
-      if (endpoint.isEmpty()) return
-      val secret = secret(context)
-      for (script in scripts(context).filter { it.enabled }) {
-        val status = try {
-          val request = evaluate(script, notification, secret)
-          if (request == null) "规则未命中" else send(endpoint, request)
-        } catch (error: CancellationException) {
-          throw error
-        } catch (error: Exception) {
-          "失败 · ${error.javaClass.simpleName}"
-        }
-        results.update { it + (script.id to status) }
-      }
-    }
-  }
-
-  internal suspend fun evaluate(
+  suspend fun evaluate(
     script: ForwardScript,
     notification: ReceivedNotification,
     secret: String,
-  ): ForwardRequest? = withContext(Dispatchers.Default) {
+    nowMillis: Long = System.currentTimeMillis(),
+  ): ForwardRequest? = withContext(engine) {
     val input = Json.encodeToString(notification)
-    val timestamp = (System.currentTimeMillis() / 1000).toString()
-    val eventId = sha256(Json.encodeToString(listOf(
-      notification.key, notification.postedAt.toString(), notification.title, notification.text,
-    )))
+    val timestamp = (nowMillis / 1000).toString()
+    val eventId = eventId(notification)
     val response = quickJs {
       memoryLimit = 16L * 1024 * 1024
       evaluationTimeoutMillis = 500
-      function<String, String>("sha256", ::sha256)
-      function<String, String>("hmacSha256") { value ->
+      function<String, String>("nativeSha256") { sha256(Json.decodeFromString<String>(it)) }
+      function<String, String>("nativeHmacSha256") { encoded ->
+        val value = Json.decodeFromString<String>(encoded)
         require(secret.isNotEmpty()) { "尚未配置签名密钥" }
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.encodeToByteArray(), "HmacSHA256"))
         hex(mac.doFinal(value.encodeToByteArray()))
       }
+      evaluate<Any?>(bridge)
       evaluate<Any?>(script.source + "\n;void 0", filename = script.name)
       evaluate<String>(
         """
-        JSON.stringify(forward(JSON.parse(${Json.encodeToString(input)}), Object.freeze({
+        encodeForJvm(forward(JSON.parse(${Json.encodeToString(input).escapeSurrogates()}), Object.freeze({
           timestamp: "$timestamp", eventId: "$eventId", sha256, hmacSha256
         })) ?? null)
         """.trimIndent(),
@@ -169,35 +95,39 @@ internal object ForwardScripts {
 
   private fun validate(request: ForwardRequest) {
     require(request.body.encodeToByteArray().size <= MAX_BODY_BYTES) { "请求体不能超过 1 MB" }
+    require(request.headers.size <= 64 && request.headers.entries.sumOf { it.key.length + it.value.length } <= 16 * 1024) {
+      "请求头过大"
+    }
+    val names = mutableSetOf<String>()
     for ((name, value) in request.headers) {
-      require(name.matches(Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+")) &&
+      require(names.add(name.lowercase()) && name.matches(Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+")) &&
         name.lowercase() !in setOf("host", "connection", "content-length", "transfer-encoding", "content-type") &&
         value.all { it in ' '..'~' }) { "无效的请求头" }
     }
   }
 
-  private suspend fun send(endpoint: String, request: ForwardRequest): String = withContext(Dispatchers.IO) {
-    val connection = endpointUri(endpoint).toURL().openConnection() as HttpsURLConnection
-    try {
-      connection.instanceFollowRedirects = false
-      connection.connectTimeout = 10_000
-      connection.readTimeout = 10_000
-      connection.requestMethod = "POST"
-      connection.doOutput = true
-      connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-      for ((name, value) in request.headers) connection.setRequestProperty(name, value)
-      val bytes = request.body.encodeToByteArray()
-      connection.setFixedLengthStreamingMode(bytes.size)
-      connection.outputStream.use { it.write(bytes) }
-      val status = connection.responseCode
-      if (status in 200..299) "发送成功 · HTTP $status" else "发送失败 · HTTP $status"
-    } finally {
-      connection.disconnect()
-    }
-  }
-
-  private fun sha256(value: String): String =
+  fun sha256(value: String): String =
     hex(MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()))
 
-  private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+  private fun hex(bytes: ByteArray): String = bytes.toHexString()
 }
+
+// Uses the same engine, transport and signing convention as the supplied example scripts.
+// The probe never receives a real notification.
+internal val CONNECTION_TEST = ForwardScript(
+  id = "connection-test",
+  name = "连接测试",
+  enabled = true,
+  source = """
+    function forward(n, {timestamp, eventId, sha256, hmacSha256}) {
+      const body = JSON.stringify({
+        test: true, eventId, packageName: n.packageName, title: n.title, content: n.text, postedAt: n.postedAt
+      });
+      return {body, headers: {
+        "X-Timestamp": timestamp,
+        "X-Event-Id": eventId,
+        "X-Signature": hmacSha256([timestamp, eventId, sha256(body)].join("\n"))
+      }};
+    }
+  """.trimIndent(),
+)

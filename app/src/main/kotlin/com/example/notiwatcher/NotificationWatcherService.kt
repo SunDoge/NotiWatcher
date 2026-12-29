@@ -1,23 +1,21 @@
 package com.example.notiwatcher
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.util.Base64
 import android.os.Build
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.launch
-import kotlinx.serialization.Serializable
-import java.io.ByteArrayOutputStream
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Base64
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.graphics.createBitmap
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
 
 @Serializable
 internal data class ReceivedNotification(
@@ -42,8 +40,12 @@ internal object NotificationHistory {
 
   fun record(entry: ReceivedNotification) {
     entries.update { previous ->
-      (listOf(entry) + previous.filterNot { it.key == entry.key }).take(100)
+      (listOf(entry) + previous.filterNot { it.key == entry.key }).take(HISTORY_LIMIT)
     }
+  }
+
+  fun restore(history: List<ReceivedNotification>) {
+    entries.value = history
   }
 
   fun clear() {
@@ -52,13 +54,17 @@ internal object NotificationHistory {
 }
 
 class NotificationWatcherService : NotificationListenerService() {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private val pending = Channel<ReceivedNotification>(64)
-
-  override fun onCreate() {
-    super.onCreate()
-    scope.launch {
-      for (notification in pending) ForwardScripts.forward(applicationContext, notification)
+  companion object {
+    fun reconnect(context: Context): Boolean {
+      if (NotificationHistory.connected.value ||
+        context.packageName !in NotificationManagerCompat.getEnabledListenerPackages(context)
+      ) return false
+      return try {
+        requestRebind(ComponentName(context, NotificationWatcherService::class.java))
+        true
+      } catch (_: SecurityException) {
+        false
+      }
     }
   }
 
@@ -68,12 +74,11 @@ class NotificationWatcherService : NotificationListenerService() {
 
   override fun onListenerDisconnected() {
     NotificationHistory.setConnected(false)
+    reconnect(this)
   }
 
   override fun onDestroy() {
     NotificationHistory.setConnected(false)
-    pending.close()
-    scope.cancel()
     super.onDestroy()
   }
 
@@ -88,11 +93,7 @@ class NotificationWatcherService : NotificationListenerService() {
       postedAt = sbn.postTime,
       avatarBase64 = if (sbn.packageName == "com.xingin.xhs") senderAvatar(sbn.notification) else null,
     )
-    NotificationHistory.record(notification)
-    if (sbn.packageName == packageName && sbn.tag == TestNotification.TAG) return
-    if (ForwardScripts.endpoint(this).isNotEmpty() && pending.trySend(notification).isFailure) {
-      ForwardScripts.recordDroppedNotification()
-    }
+    watcher.receive(notification, sbn.packageName == packageName && sbn.tag == TestNotification.TAG)
   }
 
   private fun senderAvatar(notification: Notification): String? {
@@ -101,7 +102,7 @@ class NotificationWatcherService : NotificationListenerService() {
       val style = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
       val icon = style?.messages?.lastOrNull()?.person?.icon ?: return null
       val drawable = icon.loadDrawable(this) ?: return null
-      val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+      val bitmap = createBitmap(96, 96)
       try {
         drawable.setBounds(0, 0, bitmap.width, bitmap.height)
         drawable.draw(Canvas(bitmap))

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,7 +103,7 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
   }
   val connected by NotificationHistory.connected.collectAsStateWithLifecycle()
   var expectedText by rememberSaveable { mutableStateOf<String?>(null) }
-  var sentAfter by rememberSaveable { mutableStateOf(0L) }
+  var sentAfter by rememberSaveable { mutableLongStateOf(0L) }
   var feedback by rememberSaveable { mutableStateOf<String?>(null) }
 
   fun postTest() {
@@ -186,7 +187,7 @@ private fun NotificationInbox(recent: List<ReceivedNotification>) {
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text("最近通知", style = MaterialTheme.typography.titleLarge)
-        if (recent.isNotEmpty()) TextButton(onClick = NotificationHistory::clear) { Text("清空") }
+        if (recent.isNotEmpty()) TextButton(onClick = { context.watcher.clearHistory() }) { Text("清空") }
       }
       if (recent.isEmpty()) {
         Text("收到通知后会显示在这里。", modifier = Modifier.padding(top = 12.dp), color = colors.onSurfaceVariant)

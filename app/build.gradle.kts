@@ -16,6 +16,8 @@ android {
     versionName = "1.0"
   }
 
+  sourceSets.getByName("test").resources.directories.add("../examples")
+
   buildTypes {
     release {
       isMinifyEnabled = false
@@ -51,8 +53,9 @@ dependencies {
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
-  implementation("io.github.dokar3:quickjs-kt-android:1.0.10")
-  implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+  implementation(libs.androidx.work.runtime)
+  implementation(libs.quickjs.android)
+  implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
 
@@ -80,9 +83,10 @@ dependencies {
   androidTestImplementation(libs.androidx.test.espresso.core)
 }
 
+val quickJsVersion = libs.versions.quickjs.get()
 configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
   resolutionStrategy.dependencySubstitution {
     substitute(module("io.github.dokar3:quickjs-kt-android"))
-      .using(module("io.github.dokar3:quickjs-kt-jvm:1.0.10"))
+      .using(module("io.github.dokar3:quickjs-kt-jvm:$quickJsVersion"))
   }
 }

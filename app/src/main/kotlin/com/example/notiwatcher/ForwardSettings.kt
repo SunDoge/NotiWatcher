@@ -30,10 +30,11 @@ import kotlinx.coroutines.launch
 internal fun ForwardSettings(recent: List<ReceivedNotification>) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val statuses by ForwardScripts.statuses.collectAsStateWithLifecycle()
-  val dropped by ForwardScripts.droppedNotifications.collectAsStateWithLifecycle()
-  var scripts by remember { mutableStateOf(ForwardScripts.scripts(context)) }
-  var endpoint by remember { mutableStateOf(ForwardScripts.endpoint(context)) }
+  val watcher = context.watcher
+  val config by watcher.config.collectAsStateWithLifecycle()
+  val statuses by watcher.statuses.collectAsStateWithLifecycle()
+  val scripts = config.scripts
+  var endpoint by remember(config.endpoint) { mutableStateOf(config.endpoint) }
   var secret by remember { mutableStateOf("") }
   var message by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
@@ -43,7 +44,6 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>) {
     scope.launch {
       try {
         message = action()
-        scripts = ForwardScripts.scripts(context)
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
@@ -56,8 +56,8 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>) {
 
   val import = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
     if (uri != null) perform {
-      val script = ForwardScripts.import(context, uri)
-      "已导入 ${script.name}，默认停用"
+      val name = watcher.import(uri)
+      "已导入 $name，默认停用"
     }
   }
 
@@ -73,7 +73,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>) {
     OutlinedTextField(
       value = secret,
       onValueChange = { secret = it },
-      label = { Text(if (ForwardScripts.hasSecret(context)) "替换签名密钥" else "签名密钥") },
+      label = { Text(if (config.hasSecret) "替换签名密钥" else "签名密钥") },
       modifier = Modifier.fillMaxWidth(),
       visualTransformation = PasswordVisualTransformation(),
       singleLine = true,
@@ -81,7 +81,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Button(enabled = !busy, onClick = {
         perform {
-          ForwardScripts.configure(context, endpoint.trim(), secret)
+          watcher.configure(endpoint.trim(), secret, false)
           secret = ""
           "已保存转发配置"
         }
@@ -89,26 +89,25 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>) {
       TextButton(enabled = !busy, onClick = { import.launch("*/*") }) { Text("导入 JS") }
     }
     if (message.isNotEmpty()) Text(message)
-    if (dropped > 0) Text("本次运行有 $dropped 条通知因转发队列已满而跳过。")
     for (script in scripts) {
       HorizontalDivider()
       Text(script.name, style = MaterialTheme.typography.titleSmall)
       Text(if (script.enabled) "已启用" else "已停用")
-      statuses[script.id]?.let { Text(it) }
+      statuses[script.id]?.let { Text(it.detail) }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(enabled = !busy, onClick = {
           perform {
-            ForwardScripts.setEnabled(context, script.id, !script.enabled)
+            watcher.setEnabled(script.id, !script.enabled)
             if (script.enabled) "已停用 ${script.name}" else "已启用 ${script.name}"
           }
         }) { Text(if (script.enabled) "停用" else "启用") }
         TextButton(enabled = !busy && recent.isNotEmpty(), onClick = {
           val sample = recent.first()
-          perform { ForwardScripts.preview(context, script, sample).take(4000) }
+          perform { watcher.preview(script, sample).take(4000) }
         }) { Text("试跑最近通知") }
         TextButton(enabled = !busy, onClick = {
           perform {
-            ForwardScripts.remove(context, script.id)
+            watcher.remove(script.id)
             "已移除 ${script.name}"
           }
         }) { Text("移除") }
