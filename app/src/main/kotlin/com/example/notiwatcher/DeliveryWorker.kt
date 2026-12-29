@@ -59,7 +59,7 @@ class DeliveryWorker(context: Context, params: WorkerParameters) : CoroutineWork
 internal class DeliveryRunner(
   private val store: DeliveryStore,
   private val config: () -> ForwardConfig,
-  private val secret: () -> String,
+  private val secret: (ForwardConfig) -> String,
   private val transport: Transport,
   private val onResult: (String, Outcome) -> Unit,
 ) {
@@ -94,7 +94,7 @@ internal class DeliveryRunner(
     val settings = config()
     val script = row.script(settings) ?: return Outcome(DeliveryState.CANCELLED, "配置已变更")
     return try {
-      deliver(settings.endpoint, script, row.notification(), secret(), row.attempts + 1, transport) {
+      deliver(settings.endpoint, script, row.notification(), secret(settings), row.attempts + 1, transport, settings.mode) {
         store.isPending(row.id) && row.script(config()) != null
       }
     } catch (e: CancellationException) {

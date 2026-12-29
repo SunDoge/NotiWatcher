@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 
 // Keep edits across tab switches without putting the secret in saved instance state.
 internal class ForwardDraft {
+  var mode by mutableStateOf<ForwardMode?>(null)
   var endpoint by mutableStateOf<String?>(null)
   var secret by mutableStateOf("")
 }
@@ -58,8 +60,13 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
   val scope = rememberCoroutineScope()
   val config by watcher.config.collectAsStateWithLifecycle()
   val statuses by watcher.statuses.collectAsStateWithLifecycle()
-  val endpoint = draft.endpoint ?: config.endpoint
-  val changed = endpoint.trim() != config.endpoint || draft.secret.isNotEmpty()
+  val mode = draft.mode ?: config.mode
+  val airpost = mode == ForwardMode.AIRPOST
+  val switching = mode != config.mode
+  val hasSecret = !switching && config.hasSecret
+  val credential = if (airpost) "推送 Token" else "签名密钥"
+  val endpoint = draft.endpoint ?: if (switching) "" else config.endpoint
+  val changed = switching || endpoint.trim() != config.endpoint || draft.secret.isNotEmpty()
   var feedback by remember { mutableStateOf("") }
   var busy by remember { mutableStateOf(false) }
   var confirmTest by remember { mutableStateOf(false) }
@@ -91,7 +98,8 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
   }
 
   fun save() = perform {
-    watcher.configure(endpoint.trim(), draft.secret, clearSecret = false)
+    watcher.configure(endpoint.trim(), draft.secret, clearSecret = false, mode = mode)
+    draft.mode = null
     draft.endpoint = null
     draft.secret = ""
     "已保存转发配置"
@@ -102,22 +110,26 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
   }
 
   if (confirmSave) ConfirmAction(
-    "更改转发地址？", "旧地址的待发送任务将取消。已发出的请求无法撤回。",
+    "更改转发目标？",
+    if (switching) "切换模式会停用脚本并取消待发送任务。离开 Airpost 模式后将删除推送 Token。"
+    else "旧地址的待发送任务将取消。已发出的请求无法撤回。",
     "保存更改", { confirmSave = false }, ::save,
   )
   if (confirmClear) ConfirmAction(
-    "清除签名密钥？", "依赖签名的脚本将无法发送，直到你重新配置密钥。",
-    "清除密钥", { confirmClear = false },
+    "清除$credential？",
+    if (airpost) "将取消待发送任务，自动转发暂停，直到你重新配置 Token。"
+    else "依赖签名的脚本将无法发送，直到你重新配置。",
+    "确认清除", { confirmClear = false },
   ) {
     perform {
-      watcher.configure(config.endpoint, "", clearSecret = true)
+      watcher.configure(config.endpoint, "", clearSecret = true, mode = mode)
       draft.secret = ""
-      "已清除签名密钥"
+      "已清除$credential"
     }
   }
   if (confirmTest) ConfirmAction(
     "发送连接测试？",
-    "向 ${endpointUri(config.endpoint).host} 发送一条带签名的模拟消息，不包含真实通知。结果会显示在「记录」中。",
+    "向 ${endpointUri(config.endpoint).host} 发送一条模拟消息，不包含真实通知。结果会显示在「记录」中。",
     "发送测试", { confirmTest = false },
   ) {
     perform {
@@ -157,27 +169,45 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
     item {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("转发目标", style = MaterialTheme.typography.titleLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          for (target in ForwardMode.entries) {
+            FilterChip(
+              selected = mode == target, enabled = !busy,
+              label = { Text(if (target == ForwardMode.AIRPOST) "Airpost" else "自定义 Worker") },
+              onClick = {
+                if (mode != target) {
+                  draft.mode = target
+                  draft.secret = ""
+                  draft.endpoint = null
+                  feedback = ""
+                }
+              },
+            )
+          }
+        }
+        if (airpost) Hint("输入 HTTPS 站点地址将使用 default 主题，也可填写完整的 /api/push/主题 地址。Airpost 服务端能读取消息正文。")
         OutlinedTextField(
           value = endpoint, onValueChange = { draft.endpoint = it; feedback = "" },
-          label = { Text("Worker HTTPS 地址") }, modifier = Modifier.fillMaxWidth(),
+          label = { Text(if (airpost) "Airpost HTTPS 地址" else "Worker HTTPS 地址") }, modifier = Modifier.fillMaxWidth(),
           singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         OutlinedTextField(
           value = draft.secret, onValueChange = { draft.secret = it; feedback = "" },
-          label = { Text(if (config.hasSecret) "替换签名密钥" else "签名密钥") },
+          label = { Text(if (hasSecret) "替换$credential" else credential) },
           modifier = Modifier.fillMaxWidth(), enabled = !busy,
           visualTransformation = PasswordVisualTransformation(), singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         )
-        if (config.hasSecret) {
+        if (hasSecret) {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Hint("密钥已加密保存，留空则不更改。", Modifier.weight(1f))
-            TextButton(enabled = !busy && !changed, onClick = { confirmClear = true }) { Text("清除密钥") }
+            Hint(if (airpost) "Token 已加密保存。更换地址需重新输入。" else "密钥已加密保存，留空则不更改。", Modifier.weight(1f))
+            TextButton(enabled = !busy && !changed, onClick = { confirmClear = true }) { Text(if (airpost) "清除 Token" else "清除密钥") }
           }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(enabled = !busy && changed, onClick = {
-            if (config.endpoint.isNotEmpty() && config.endpoint != endpoint.trim()) confirmSave = true else save()
+          Button(enabled = !busy && changed && (!switching || endpoint.isNotBlank()), onClick = {
+            if ((switching && (config.scripts.isNotEmpty() || config.endpoint.isNotEmpty())) ||
+                (config.endpoint.isNotEmpty() && config.endpoint != endpoint.trim())) confirmSave = true else save()
           }) { Text("保存配置") }
           OutlinedButton(
             enabled = !busy && !changed && config.endpoint.isNotEmpty() && config.hasSecret,
@@ -189,7 +219,8 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
         }
         when {
           changed -> Hint("保存后生效。清空地址并保存可停止转发。")
-          config.endpoint.isEmpty() || !config.hasSecret -> Hint("保存地址和签名密钥后可以测试连接。")
+          airpost && !hasSecret -> Hint("请保存地址和推送 Token 以启用 Airpost。")
+          config.endpoint.isEmpty() || !hasSecret -> Hint("保存地址和${credential}后可以测试连接。")
           config.restrictSources && config.sources.isEmpty() -> Hint("尚未选择允许转发的应用，请前往「来源」设置。")
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
@@ -206,7 +237,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
       SwitchSetting(
         script.name,
         last?.let { "${it.state.label} · ${it.detail}" } ?: if (script.enabled) "已启用" else "已停用",
-        script.enabled, !busy,
+        script.enabled, !busy && !switching,
       ) { enabled ->
         perform {
           watcher.setEnabled(script.id, enabled)
@@ -214,7 +245,7 @@ internal fun ForwardSettings(recent: List<ReceivedNotification>, draft: ForwardD
         }
       }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(enabled = !busy && recent.isNotEmpty(), onClick = { choosing = script }) { Text("选择通知试跑") }
+        TextButton(enabled = !busy && !switching && recent.isNotEmpty(), onClick = { choosing = script }) { Text("选择通知试跑") }
         TextButton(enabled = !busy, onClick = { removing = script }) { Text("移除") }
       }
       HorizontalDivider()

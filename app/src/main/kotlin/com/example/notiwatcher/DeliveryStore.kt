@@ -33,7 +33,7 @@ internal data class PendingDelivery(
   fun notification(): ReceivedNotification = Json.decodeFromString(LocalCipher.decrypt(payload, "notification"))
 
   fun script(config: ForwardConfig): ForwardScript? {
-    if (config.endpoint.isEmpty() || ForwardScripts.sha256(config.endpoint) != endpointHash) return null
+    if (!config.canDispatch || config.destinationHash != endpointHash) return null
     if (scriptId == CONNECTION_TEST.id) return CONNECTION_TEST
     if (!config.allows(packageName)) return null
     return config.scripts.find { it.enabled && it.id == scriptId }
@@ -89,7 +89,7 @@ internal class DeliveryStore(context: Context, name: String = "watcher.db") :
     if (targets.isEmpty() && !saveHistory) return false
     val bytes = LocalCipher.encrypt(Json.encodeToString(entry), "notification")
     val event = ForwardScripts.eventId(entry)
-    val destination = ForwardScripts.sha256(config.endpoint)
+    val destination = config.destinationHash
     var added = false
     writableDatabase.transaction {
       if (saveHistory) {
@@ -214,7 +214,7 @@ internal class DeliveryStore(context: Context, name: String = "watcher.db") :
 
   // Also cancel offline rows immediately so a later re-enable cannot revive old work.
   fun cancelUnavailable(config: ForwardConfig) {
-    val destination = ForwardScripts.sha256(config.endpoint)
+    val destination = config.destinationHash
     val enabled = config.scripts.filter { it.enabled }.map { it.id }.toSet()
     writableDatabase.transaction {
       val ids = query(
@@ -223,7 +223,7 @@ internal class DeliveryStore(context: Context, name: String = "watcher.db") :
         buildList {
           while (cursor.moveToNext()) {
             val script = cursor.getString(1)
-            if (destination != cursor.getString(3) || config.endpoint.isEmpty() ||
+            if (destination != cursor.getString(3) || !config.canDispatch ||
               (script != CONNECTION_TEST.id && (script !in enabled || !config.allows(cursor.getString(2))))
             ) add(cursor.getLong(0))
           }

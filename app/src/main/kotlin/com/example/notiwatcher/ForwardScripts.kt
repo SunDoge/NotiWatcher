@@ -63,6 +63,7 @@ internal object ForwardScripts {
     notification: ReceivedNotification,
     secret: String,
     nowMillis: Long = System.currentTimeMillis(),
+    mode: ForwardMode = ForwardMode.WORKER,
   ): ForwardRequest? = withContext(engine) {
     val input = Json.encodeToString(notification)
     val timestamp = (nowMillis / 1000).toString()
@@ -73,7 +74,7 @@ internal object ForwardScripts {
       function<String, String>("nativeSha256") { sha256(Json.decodeFromString<String>(it)) }
       function<String, String>("nativeHmacSha256") { encoded ->
         val value = Json.decodeFromString<String>(encoded)
-        require(secret.isNotEmpty()) { "尚未配置签名密钥" }
+        require(mode == ForwardMode.WORKER && secret.isNotEmpty()) { "尚未配置签名密钥" }
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.encodeToByteArray(), "HmacSHA256"))
         hex(mac.doFinal(value.encodeToByteArray()))
@@ -83,7 +84,7 @@ internal object ForwardScripts {
       evaluate<String>(
         """
         encodeForJvm(forward(JSON.parse(${Json.encodeToString(input).escapeSurrogates()}), Object.freeze({
-          timestamp: "$timestamp", eventId: "$eventId", sha256, hmacSha256
+          destination: "${mode.name.lowercase()}", timestamp: "$timestamp", eventId: "$eventId", sha256, hmacSha256
         })) ?? null)
         """.trimIndent(),
       )
@@ -119,7 +120,10 @@ internal val CONNECTION_TEST = ForwardScript(
   name = "连接测试",
   enabled = true,
   source = """
-    function forward(n, {timestamp, eventId, sha256, hmacSha256}) {
+    function forward(n, {destination, timestamp, eventId, sha256, hmacSha256}) {
+      if (destination === "airpost") {
+        return {body: JSON.stringify({title: n.title, body: n.text, tags: ["NotiWatcher", "test"]})};
+      }
       const body = JSON.stringify({
         test: true, eventId, packageName: n.packageName, title: n.title, content: n.text, postedAt: n.postedAt
       });

@@ -11,20 +11,31 @@ import kotlinx.serialization.json.Json
 
 internal data class ForwardConfig(
   val endpoint: String = "",
+  val mode: ForwardMode = ForwardMode.WORKER,
   val hasSecret: Boolean = false,
   val scripts: List<ForwardScript> = emptyList(),
   val restrictSources: Boolean = false,
   val sources: Set<String> = emptySet(),
   val saveHistory: Boolean = false,
 ) {
+  val canDispatch: Boolean
+    get() = endpoint.isNotEmpty() && (mode != ForwardMode.AIRPOST || hasSecret)
+
+  val destinationHash: String
+    get() = ForwardScripts.sha256(if (mode == ForwardMode.AIRPOST) "airpost|$endpoint" else endpoint)
+
   fun allows(packageName: String) = !restrictSources || packageName in sources
 }
 
 /** Accessed by the application's serialized I/O dispatcher. */
 internal class ForwardPreferences(private val prefs: SharedPreferences) {
+  private val airpost get() = prefs.getBoolean("airpost", false)
+
   fun read() = ForwardConfig(
+    mode = if (airpost) ForwardMode.AIRPOST else ForwardMode.WORKER,
     endpoint = prefs.getString("endpoint", "").orEmpty(),
-    hasSecret = prefs.contains(WRAPPED_SECRET) || !prefs.getString("secret", "").isNullOrEmpty(),
+    hasSecret = if (airpost) prefs.contains(TOKEN)
+    else prefs.contains(WRAPPED_SECRET) || !prefs.getString("secret", "").isNullOrEmpty(),
     scripts = Json.decodeFromString(prefs.getString("scripts", null) ?: "[]"),
     restrictSources = prefs.getBoolean("restrictSources", false),
     sources = prefs.getStringSet("sources", null).orEmpty().toSet(),
@@ -34,27 +45,57 @@ internal class ForwardPreferences(private val prefs: SharedPreferences) {
   fun migrateSecret() {
     val legacy = prefs.getString("secret", null) ?: return
     val editor = prefs.edit()
-    editor.apply {
-      if (!prefs.contains(WRAPPED_SECRET) && legacy.isNotEmpty()) wrap(legacy)
-      remove("secret")
-    }.save()
+    if (!prefs.contains(WRAPPED_SECRET) && legacy.isNotEmpty()) editor.wrap(legacy)
+    editor.remove("secret").save()
   }
 
-  fun secret(): String {
-    val encoded = prefs.getString(WRAPPED_SECRET, null) ?: return ""
-    return LocalCipher.decrypt(Base64.decode(encoded, Base64.NO_WRAP), WRAPPED_SECRET)
+  fun secret(config: ForwardConfig = read()): String {
+    val isAirpost = config.mode == ForwardMode.AIRPOST
+    val encoded = prefs.getString(if (isAirpost) TOKEN else WRAPPED_SECRET, null) ?: return ""
+    val purpose = if (isAirpost) config.destinationHash else WRAPPED_SECRET
+    return LocalCipher.decrypt(Base64.decode(encoded, Base64.NO_WRAP), purpose)
   }
 
-  fun configure(endpoint: String, secret: String, clearSecret: Boolean = false) {
-    if (endpoint.isNotEmpty()) endpointUri(endpoint)
+  fun configure(
+    endpoint: String,
+    secret: String,
+    clearSecret: Boolean = false,
+    mode: ForwardMode = ForwardMode.WORKER,
+  ) {
+    val old = read()
+    val useAirpost = mode == ForwardMode.AIRPOST
+    val address = when {
+      endpoint.isEmpty() -> ""
+      useAirpost -> Airpost.endpoint(endpoint)
+      else -> endpointUri(endpoint).toString()
+    }
     val editor = prefs.edit()
-    editor.apply {
-      putString("endpoint", endpoint)
+      .putString("endpoint", address)
+      .putBoolean("airpost", useAirpost)
+    if (useAirpost) {
+      require(address.isNotEmpty() || secret.isEmpty()) { "请填写 Airpost HTTPS 地址" }
+      val hash = ForwardConfig(endpoint = address, mode = mode).destinationHash
       when {
-        clearSecret -> remove(WRAPPED_SECRET).remove("secret")
-        secret.isNotEmpty() -> wrap(secret).remove("secret")
+        clearSecret || address.isEmpty() -> editor.remove(TOKEN)
+        secret.isNotBlank() -> {
+          Airpost.validateToken(secret.trim())
+          editor.putString(TOKEN, Base64.encodeToString(LocalCipher.encrypt(secret.trim(), hash), Base64.NO_WRAP))
+        }
+        else -> require(old.mode == mode && old.endpoint == address && old.hasSecret) {
+          "更换 Airpost 地址或主题时，请重新输入推送 Token"
+        }
       }
-    }.save()
+    } else {
+      editor.remove(TOKEN)
+      when {
+        clearSecret -> editor.remove(WRAPPED_SECRET).remove("secret")
+        secret.isNotEmpty() -> editor.wrap(secret).remove("secret")
+      }
+    }
+    if (old.mode != mode) {
+      editor.putString("scripts", Json.encodeToString(old.scripts.map { it.copy(enabled = false) }))
+    }
+    editor.save()
   }
 
   private fun SharedPreferences.Editor.wrap(secret: String) =
@@ -73,6 +114,7 @@ internal class ForwardPreferences(private val prefs: SharedPreferences) {
   }
 
   private companion object {
+    const val TOKEN = "airpost-token-v1"
     const val WRAPPED_SECRET = "signing-key-v1"
   }
 }

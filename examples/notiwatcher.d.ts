@@ -11,6 +11,8 @@ export interface NotiWatcherNotification {
 }
 
 export interface ForwardContext {
+  /** Airpost attaches its own Authorization header outside JavaScript. */
+  readonly destination: "worker" | "airpost";
   /** Current Unix time in seconds, as a decimal string. */
   readonly timestamp: string;
   readonly eventId: string;

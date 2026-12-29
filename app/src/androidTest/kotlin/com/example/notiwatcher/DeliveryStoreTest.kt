@@ -107,7 +107,7 @@ class DeliveryStoreTest {
     val slow = CompletableDeferred<Unit>()
     val count = AtomicInteger()
     for (index in 0..5) db.record(event.copy(text = index.toString()), config, config.scripts, false)
-    val runner = DeliveryRunner(db, { config }, { "" }, Transport { _, request ->
+    val runner = DeliveryRunner(db, { config }, { "" }, Transport { _, request, _ ->
       count.incrementAndGet()
       if (request.body == "0") slow.await()
       if (request.body == "5") slow.complete(Unit)
@@ -150,5 +150,52 @@ class DeliveryStoreTest {
     assertEquals(LOG_LIMIT + 1, db.logs().size)
     db.clearFinished()
     assertEquals(DeliveryState.PENDING, db.logs().single().state)
+  }
+
+  @Test
+  fun changingAirpostTopicRequiresNewTokenAndNeverReusesTheWorkerKey() {
+    val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    val settings = ForwardPreferences(prefs)
+    val address = "https://example.org/api/push/default"
+    val other = "https://example.org/api/push/other"
+    settings.configure(address, "worker-key")
+    settings.scripts(listOf(script))
+    db.record(event, settings.read(), listOf(script), false)
+    assertThrows(IllegalArgumentException::class.java) {
+      settings.configure(address, "", mode = ForwardMode.AIRPOST)
+    }
+    settings.configure("https://example.org", "wpt_fixture", mode = ForwardMode.AIRPOST)
+    val target = settings.read()
+    assertEquals(address, target.endpoint)
+    assertFalse(target.scripts.single().enabled)
+    assertEquals("wpt_fixture", settings.secret())
+    assertFalse(prefs.all.values.contains("wpt_fixture"))
+    assertThrows(IllegalArgumentException::class.java) {
+      settings.configure(other, "", mode = ForwardMode.AIRPOST)
+    }
+    assertEquals(target, settings.read())
+    db.cancelUnavailable(target)
+    assertNull(db.next())
+    settings.configure(address, "", clearSecret = true, mode = ForwardMode.AIRPOST)
+    assertFalse(settings.read().canDispatch)
+    settings.configure(address, "")
+    assertEquals("worker-key", settings.secret())
+  }
+
+  @Test
+  fun largeOfflineBacklogHasNoChannelLimitAndDrainsAfterRestart() = runBlocking(Dispatchers.IO) {
+    for (i in 1..120) assertTrue(db.record(event.copy(text = i.toString()), config, config.scripts, false))
+    db.close()
+    db = DeliveryStore(context, name)
+    assertEquals(120, db.logs().size)
+    val sent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val runner = DeliveryRunner(db, { config }, { "" }, Transport { _, request, _ ->
+      assertTrue(sent.add(request.body))
+      HttpResponse(200)
+    }) { _, _ -> }
+    runner.drain()
+    assertEquals(120, sent.size)
+    assertNull(db.next())
+    assertEquals(120, db.logs().count { it.state == DeliveryState.SENT })
   }
 }

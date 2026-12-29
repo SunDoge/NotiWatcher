@@ -23,7 +23,7 @@ class DeliveryTest {
     allowed: Boolean = true,
     response: () -> HttpResponse,
   ) = runBlocking {
-    deliver(endpoint, target, notification, "secret", attempt, Transport { address, request ->
+    deliver(endpoint, target, notification, "secret", attempt, Transport { address, request, _ ->
       assertEquals(endpoint, address)
       assertTrue(request.body.contains(notification.text))
       response()

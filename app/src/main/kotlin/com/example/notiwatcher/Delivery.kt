@@ -22,14 +22,14 @@ internal fun endpointUri(value: String): URI {
   return uri
 }
 
-internal data class HttpResponse(val status: Int, val retryAfterSeconds: Long? = null)
+internal data class HttpResponse(val status: Int, val retryAfterSeconds: Long? = null, val recipients: Int? = null)
 
 internal fun interface Transport {
-  suspend fun post(endpoint: String, request: ForwardRequest): HttpResponse
+  suspend fun post(endpoint: String, request: ForwardRequest, token: String?): HttpResponse
 }
 
 internal object HttpsTransport : Transport {
-  override suspend fun post(endpoint: String, request: ForwardRequest) = withContext(Dispatchers.IO) {
+  override suspend fun post(endpoint: String, request: ForwardRequest, token: String?) = withContext(Dispatchers.IO) {
     val connection = endpointUri(endpoint).toURL().openConnection() as HttpsURLConnection
     try {
       connection.instanceFollowRedirects = false
@@ -38,11 +38,20 @@ internal object HttpsTransport : Transport {
       connection.requestMethod = "POST"
       connection.doOutput = true
       connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-      for ((name, value) in request.headers) connection.setRequestProperty(name, value)
+      if (token == null) {
+        for ((name, value) in request.headers) connection.setRequestProperty(name, value)
+      } else {
+        connection.setRequestProperty("Authorization", "Bearer $token")
+      }
       val bytes = request.body.encodeToByteArray()
       connection.setFixedLengthStreamingMode(bytes.size)
       connection.outputStream.use { it.write(bytes) }
-      HttpResponse(connection.responseCode, connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
+      val status = connection.responseCode
+      val recipients = if (token != null && status in 200..299) {
+        // A broken acknowledgement after a successful POST must not trigger an automatic duplicate.
+        runCatching { Airpost.recipients(connection.inputStream) }.getOrNull()
+      } else null
+      HttpResponse(status, connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull(), recipients)
     } finally {
       connection.disconnect()
     }
@@ -67,6 +76,7 @@ internal suspend fun deliver(
   secret: String,
   attempt: Int,
   transport: Transport,
+  mode: ForwardMode = ForwardMode.WORKER,
   stillAllowed: suspend () -> Boolean,
 ): Outcome {
   fun retry(reason: String, seconds: Long? = null): Outcome {
@@ -76,8 +86,9 @@ internal suspend fun deliver(
     return Outcome(DeliveryState.PENDING, reason, wait * 1000)
   }
 
+  val airpost = mode == ForwardMode.AIRPOST
   val request = try {
-    ForwardScripts.evaluate(script, notification, secret)
+    ForwardScripts.evaluate(script, notification, if (airpost) "" else secret, mode = mode)
   } catch (e: CancellationException) {
     throw e
   } catch (e: Exception) {
@@ -94,7 +105,8 @@ internal suspend fun deliver(
 
   if (!stillAllowed()) return Outcome(DeliveryState.CANCELLED, "配置已变更")
   val response = try {
-    transport.post(endpoint, request)
+    if (airpost && secret.isEmpty()) return Outcome(DeliveryState.FAILED, "请先设置 Airpost 推送 Token")
+    transport.post(endpoint, request, secret.takeIf { airpost })
   } catch (_: SSLException) {
     return Outcome(DeliveryState.FAILED, "TLS 连接失败，请检查证书")
   } catch (_: SocketTimeoutException) {
@@ -106,7 +118,13 @@ internal suspend fun deliver(
   }
   val reason = "HTTP ${response.status}"
   return when (response.status) {
-    in 200..299 -> Outcome(DeliveryState.SENT, reason)
+    in 200..299 -> when {
+      !airpost -> Outcome(DeliveryState.SENT, reason)
+      response.recipients == null -> Outcome(DeliveryState.FAILED, "$reason · 未收到有效的 Airpost 确认")
+      else -> Outcome(DeliveryState.SENT, "$reason · 匹配 ${response.recipients} 台设备")
+    }
+    401 -> Outcome(DeliveryState.FAILED, if (airpost) "HTTP 401 · 请检查推送 Token" else reason)
+    403 -> Outcome(DeliveryState.FAILED, if (airpost) "HTTP 403 · 请检查 Token 的主题权限" else reason)
     -1, 408, 425, 429, in 500..599 -> retry(reason, response.retryAfterSeconds)
     else -> Outcome(DeliveryState.FAILED, reason)
   }

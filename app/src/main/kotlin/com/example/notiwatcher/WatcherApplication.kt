@@ -82,7 +82,7 @@ internal class WatcherRuntime(private val context: Context) {
     val entry = if (loadAvatar == null) received else received.copy(avatarBase64 = loadAvatar())
     NotificationHistory.record(entry)
     val settings = config.value
-    val targets = if (localTest || settings.endpoint.isEmpty() || !settings.allows(entry.packageName)) {
+    val targets = if (localTest || !settings.canDispatch || !settings.allows(entry.packageName)) {
       emptyList()
     } else settings.scripts.filter { it.enabled }
     if (store.record(entry, settings, targets, settings.saveHistory)) scheduler.schedule()
@@ -108,8 +108,9 @@ internal class WatcherRuntime(private val context: Context) {
     scheduler.schedule()
   }
 
-  suspend fun configure(endpoint: String, secret: String, clearSecret: Boolean) = change {
-    preferences.configure(endpoint, secret, clearSecret)
+  suspend fun configure(endpoint: String, secret: String, clearSecret: Boolean, mode: ForwardMode) = change {
+    preferences.configure(endpoint, secret, clearSecret, mode)
+    if (it.mode != mode || it.endpoint != endpoint) statuses.value = emptyMap()
   }
 
   suspend fun sources(restricted: Boolean, packages: Set<String>) = change {
@@ -136,8 +137,10 @@ internal class WatcherRuntime(private val context: Context) {
   }
 
   suspend fun preview(script: ForwardScript, notification: ReceivedNotification): String {
-    val secret = withContext(serial) { ready.await(); preferences.secret() }
-    val request = ForwardScripts.evaluate(script, notification, secret) ?: return "规则未命中"
+    ready.await()
+    val settings = config.value
+    val secret = if (settings.mode == ForwardMode.AIRPOST) "" else withContext(serial) { preferences.secret(settings) }
+    val request = ForwardScripts.evaluate(script, notification, secret, mode = settings.mode) ?: return "规则未命中"
     val body = request.body.take(4000) + if (request.body.length > 4000) "…" else ""
     return "请求体\n$body\n\n请求头\n${request.headers.keys.joinToString().ifEmpty { "无" }}"
   }
@@ -146,7 +149,7 @@ internal class WatcherRuntime(private val context: Context) {
     ready.await()
     val settings = config.value
     check(settings.endpoint.isNotEmpty() && settings.endpoint == endpoint) { "请先保存 Worker 地址" }
-    check(settings.hasSecret) { "请先保存签名密钥" }
+    check(settings.hasSecret) { "请先保存凭据" }
     val sample = ReceivedNotification(
       UUID.randomUUID().toString(), context.packageName, "NotiWatcher 连接测试",
       "这是一条测试消息", System.currentTimeMillis(),

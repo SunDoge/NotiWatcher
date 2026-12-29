@@ -4,9 +4,19 @@
  * @param {import("./notiwatcher").ForwardContext} context
  * @returns {import("./notiwatcher").ForwardRequest | null}
  */
-function forward(notification, { timestamp, eventId, sha256, hmacSha256 }) {
+function forward(notification, { destination, timestamp, eventId, sha256, hmacSha256 }) {
   if (notification.packageName !== "com.xingin.xhs") return null;
   if (!`${notification.title}\n${notification.text}`.includes("有人下单")) return null;
+
+  if (destination === "airpost") {
+    return {
+      body: JSON.stringify({
+        title: notification.title || "小红书",
+        body: notification.text || notification.title || "新通知",
+        tags: ["NotiWatcher", "小红书"],
+      }),
+    };
+  }
 
   const body = JSON.stringify({
     eventId,
