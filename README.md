@@ -91,3 +91,5 @@ function forward(notification, context) {
 ```
 
 第二条命令需要运行中的模拟器或测试设备。测试使用模拟数据，无需线上凭据。Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，Release APK 默认未签名。提交代码使用项目 `mise.toml` 指定的 Cocogitto，执行 `cog check` 检查提交记录。
+
+[内存测试报告](docs/memory.md) 记录了仅运行监听服务、浏览来源列表和返回后台时的内存占用，以及开启 R8 的对照结果。
